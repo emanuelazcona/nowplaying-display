@@ -114,7 +114,7 @@ GUIDE = {
     "progress_line": "0 = off, 1 = a line that fills as the track plays.",
     "progress_dog": "0 = off, 1 = a golden dachshund leads the progress line.",
     "progress_rainbow": "0 = white progress line, 1 = rainbow.",
-    "playing_clock": "0 = off, 1 = the time, weather and score over the cover while music plays, with the progress bar along the bottom.",
+    "playing_clock": "0 = off, 1 = the same clock as when idle (time, weather, score) over the cover while music plays, with the progress bar along the bottom.",
     "idle_clock": "0 = dark panel when idle, 1 = clock over the recently shown covers.",
     "idle_dog": "0 = off, 1 = the dachshund digs out of an edge of the idle clock, trots along it and digs back in.",
     "idle_weather": "0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock.",
@@ -166,9 +166,6 @@ GRID = 4                 # The idle clock sits on GRID x GRID recent covers.
 TILE = SIZE // GRID
 CLOCK_DIM = 0.3          # Brightness of the covers behind the clock, so the digits stand out.
 PLAYING_DIM = 0.5        # Brightness of the cover behind the clock while music plays.
-INFO_Y = 3               # While music plays: the row of the weather or score line,
-TIME_Y = 13              # and the top of the time, which is one line of digits
-TIME_W, TIME_H, TIME_BAR = 12, 30, 4      # this wide, this high, with bars this thick.
 CONFIG_PATH = os.path.join(HERE, "config.json")
 HISTORY_PATH = os.path.join(HERE, "history.png")
 SETTINGS_PATH = os.path.join(HERE, "settings.json")
@@ -749,11 +746,12 @@ def draw_degrees(draw, degrees, x, y, w, h, t, gap, grow, fill):
     draw_digit(draw, "°", x, y, grow, fill, min(w, 4), min(h, 7), 1)
 
 
-def draw_weather(picture, weather, small, line=None):
+def draw_weather(picture, weather, small, line=None, tight=False):
     """Put the weather on the idle clock: (degrees, kind). Normally it fills the
     top left quarter. small is for 10, 11 and 12 o'clock, when the hour needs
     that quarter: then it is one small line, in the very middle unless line
-    gives another row for it."""
+    gives another row for it. tight squeezes the big version into fewer rows,
+    for when the clock is shortened to leave the bottom of the panel clear."""
     degrees, kind = weather
     draw = ImageDraw.Draw(picture)
     count = len(str(degrees))
@@ -770,6 +768,12 @@ def draw_weather(picture, weather, small, line=None):
                 draw_digit(draw, char, left + 6 + i * 4, top, grow, fill, 3, 5, 1)
         return
     sky = SKIES[kind]
+    if tight:
+        picture.paste(sky, ((half - sky.width) // 2, (15 - sky.height) // 2), sky)
+        left = (half - (count * 7 + 4)) // 2
+        for grow, fill in ((1, (0, 0, 0)), (0, (255, 255, 255))):
+            draw_degrees(draw, degrees, left, 16, 5, 7, 1, 2, grow, fill)
+        return
     picture.paste(sky, ((half - sky.width) // 2, 1 + (16 - sky.height) // 2), sky)
     left = (half - (count * 8 + 4)) // 2
     for grow, fill in ((1, (0, 0, 0)), (0, (255, 255, 255))):
@@ -840,10 +844,10 @@ def todays_game(data, team):
     return None, None
 
 
-def draw_score(picture, game, small, line=None):
+def draw_score(picture, game, small, line=None, tight=False):
     """Put today's game on the idle clock, where the weather goes: the top left
     quarter, or one small line when small: in the very middle unless line
-    gives another row for it."""
+    gives another row for it. tight squeezes the big version into fewer rows."""
     state, ours, theirs, rival, detail, team = game
     _, team_color, team_line = TEAMS[team]
     draw = ImageDraw.Draw(picture)
@@ -866,8 +870,9 @@ def draw_score(picture, game, small, line=None):
     # Two rows, name on the left and score on the right, ours first. The side
     # in front has the brighter score. Under a thin line, how far along it is.
     rows = [(team, ours, theirs, team_color), (rival, theirs, ours, RIVAL_COLOR)]
+    first, apart, rule, last = (1, 8, 17, 19) if tight else (2, 9, 20, 23)
     for i, (name, points, other, color) in enumerate(rows):
-        y = 2 + i * 9
+        y = first + i * apart
         draw_text(draw, name, 1, y + 1, color)
         if points is not None:
             # A 1 is drawn as a single bar, so 101 does not read as 10 1.
@@ -878,78 +883,67 @@ def draw_score(picture, game, small, line=None):
                 for char, wide in zip(str(points), widths):
                     draw_digit(draw, char, x, y, grow, fill, wide, 7, 1)
                     x += wide + 2
-    draw.line((1, 20, half - 2, 20), fill=team_line)
+    draw.line((1, rule, half - 2, rule), fill=team_line)
     color = team_color if state == "pre" else white if state == "in" else dim
     dot = state == "in" and text_width(detail) + 4 <= half - 2
     if state == "in" and not dot:
         color = LIVE_COLOR                  # No room for the dot: red letters instead.
     x = max(0, (half - text_width(detail) - (4 if dot else 0)) // 2)
     if dot:                                 # A red dot says the game is on now.
-        draw.rectangle((x - 1, 23, x + 2, 27), fill=(0, 0, 0))
-        draw.rectangle((x, 24, x + 1, 26), fill=LIVE_COLOR)
+        draw.rectangle((x - 1, last, x + 2, last + 4), fill=(0, 0, 0))
+        draw.rectangle((x, last + 1, x + 1, last + 3), fill=LIVE_COLOR)
         x += 4
-    draw_text(draw, detail, x, 23, color)
+    draw_text(draw, detail, x, last, color)
 
 
 def clock_picture(history, now, weather=None, game=None):
-    """The time as big digits, hours over minutes, on the recent covers, with
-    today's game if one is given, or else the weather if it is known."""
+    """The idle clock: the time on the recent covers, with today's game if
+    one is given, or else the weather if it is known."""
     picture = Image.new("RGB", (SIZE, SIZE))
     if history:
         for i in range(GRID * GRID):      # Fewer covers than tiles: repeat them.
             picture.paste(history[i % len(history)], (i % GRID * TILE, i // GRID * TILE))
         picture = ImageEnhance.Brightness(picture).enhance(CLOCK_DIM)
-    # At 10, 11 and 12 o'clock the weather goes in the middle, so the digits
-    # make room for it.
-    small = bool(weather or game) and (now.tm_hour % 12 or 12) >= 10
-    draw_time(ImageDraw.Draw(picture), now.tm_hour, now.tm_min, roomy=small)
-    if game:
-        draw_score(picture, game, small)
-    elif weather:
-        draw_weather(picture, weather, small)
+    draw_clock(picture, now.tm_hour, now.tm_min, weather, game)
     return picture
 
 
-def draw_time(draw, hour, minute, roomy=False):
-    """Four big outlined digits, one per quarter of the panel, hours on top.
-    roomy makes them a little shorter and pushes the two rows out to the top
-    and bottom edges, to leave clear space in the middle."""
-    text = f"{hour % 12 or 12:2d}{minute:02d}"                # 12-hour, like 9:05.
+def draw_clock(picture, hour, minute, weather=None, game=None, floor=SIZE):
+    """The clock face: four big outlined digits, one per quarter of the panel,
+    hours over minutes, like 9 over 38. The game or the weather goes in the top
+    left quarter, or at 10, 11 and 12 o'clock, when the hour needs that
+    quarter, on a small line between the two rows. floor is the first row to
+    leave clear at the bottom: the whole face is squeezed to fit above it."""
+    small = bool(weather or game) and (hour % 12 or 12) >= 10
     half = SIZE // 2
-    high = DIGIT_H - 2 if roomy else DIGIT_H
-    rows = (1, SIZE - 1 - high) if roomy else ((half - high) // 2 - 1, half + (half - high) // 2 + 1)
+    if floor == SIZE:
+        high = DIGIT_H - 2 if small else DIGIT_H
+        rows = (1, SIZE - 1 - high) if small else ((half - high) // 2 - 1, half + (half - high) // 2 + 1)
+        line = None
+    else:
+        # Digits as tall as fit, with an even height so their bars line up.
+        high = min(DIGIT_H - (2 if small else 0), (floor - (14 if small else 5)) // 2 // 2 * 2)
+        rows = (1, floor - 1 - high)
+        line = (floor - 5) // 2
+    draw = ImageDraw.Draw(picture)
+    text = f"{hour % 12 or 12:2d}{minute:02d}"                # 12-hour, like 9:05.
     for grow, fill in ((1, (0, 0, 0)), (0, (255, 255, 255))):
         for i, char in enumerate(text):
             draw_digit(draw, char, i % 2 * half + (half - DIGIT_W) // 2, rows[i // 2],
                        grow, fill, DIGIT_W, high)
+    tight = high < DIGIT_H - 2
+    if game:
+        draw_score(picture, game, small, line, tight)
+    elif weather:
+        draw_weather(picture, weather, small, line, tight)
 
 
 @functools.lru_cache(maxsize=2)
-def playing_sheet(hour, minute, weather, game):
-    """A see-through dark sheet to lay over the cover while music plays: the
-    time on one line of tall digits, like 9:38, with the game or the weather
-    as a small line above it. The bottom rows are left clear for the bar."""
+def playing_sheet(hour, minute, weather, game, floor):
+    """A see-through dark sheet to lay over the cover while music plays, with
+    the same clock face as the idle clock on it, kept above the row floor."""
     sheet = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, round(255 * (1 - PLAYING_DIM))))
-    draw = ImageDraw.Draw(sheet)
-    hours = str(hour % 12 or 12)
-    # The 1 of 10, 11 and 12 is a single bar, which is what lets four digits fit.
-    parts = [(char, TIME_BAR if len(hours) == 2 and i == 0 else TIME_W) for i, char in enumerate(hours)]
-    parts += [(":", TIME_BAR)] + [(char, TIME_W) for char in f"{minute:02d}"]
-    left = (SIZE - sum(wide + 3 for _, wide in parts) + 3) // 2
-    for grow, fill in ((1, (0, 0, 0)), (0, (255, 255, 255))):
-        x = left
-        for char, wide in parts:
-            if char == ":":
-                for dot in (TIME_H // 3 - 2, TIME_H * 2 // 3 - 2):
-                    draw.rectangle((x - grow, TIME_Y + dot - grow,
-                                    x + wide - 1 + grow, TIME_Y + dot + wide - 1 + grow), fill=fill)
-            else:
-                draw_digit(draw, char, x, TIME_Y, grow, fill, wide, TIME_H, TIME_BAR)
-            x += wide + 3
-    if game:
-        draw_score(sheet, game, True, INFO_Y)
-    elif weather:
-        draw_weather(sheet, weather, True, INFO_Y)
+    draw_clock(sheet, hour, minute, weather, game, floor)
     return sheet
 
 
@@ -1458,8 +1452,16 @@ def main():
         # or the game) and the progress is a bar along the bottom in both looks.
         face = None
         if values["playing_clock"]:
+            # The clock stops short of whatever is along the bottom: the dog
+            # with its trail, the bare bar, or nothing.
+            if fraction is None:
+                floor = SIZE
+            elif step is None:
+                floor = SIZE - BAR - 2
+            else:
+                floor = SIZE - DOG.height - 1
             local = time.localtime()
-            face = (local.tm_hour, local.tm_min) + extras()
+            face = (local.tm_hour, local.tm_min) + extras() + (floor,)
 
         if values["spinning_disc"]:
             full = values["spin_rpm"] * 6.0            # Turns per minute to degrees per second.

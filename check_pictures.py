@@ -190,19 +190,31 @@ for game in games:
 # A game takes the spot when both are given.
 assert np.clock_picture(thumbs, nine, (72, "sun"), games[1]).tobytes() == np.clock_picture(thumbs, nine, None, games[1]).tobytes()
 
-# Clock over the music: the info line on top, the time under it, and the
-# bottom rows left clear for the bar and the dog, at every hour.
+# Clock over the music: the same four-quarter face as the idle clock, squeezed
+# above whatever is along the bottom, with the weather or game never on a digit.
 black = Image.new("RGB", (S, S))
-for hour in range(24):
-    for extra in ((None, None), ((72, "sun"), None), (None, games[1]), (None, games[2])):
-        over = np.with_sheet(black, np.playing_sheet(hour, 38, *extra))
-        lit = [any(max(over.getpixel((x, y))) > 100 for x in range(S)) for y in range(S)]
-        across = [x for x in range(S) if any(max(over.getpixel((x, y))) > 100 for y in range(S))]
-        assert lit[np.TIME_Y] and lit[np.TIME_Y + np.TIME_H - 1] and not any(lit[np.TIME_Y + np.TIME_H:]), (hour, extra)
-        assert any(lit[:np.TIME_Y - 2]) == (extra != (None, None)) and not lit[np.TIME_Y - 2], (hour, extra)
-        assert across[0] >= 1 and across[-1] <= S - 2, (hour, extra, across)
-assert np.TIME_Y + np.TIME_H + 1 < S - np.DOG.height
-dimmed = np.with_sheet(styled, np.playing_sheet(9, 38, None, None))
+floors = (S, S - np.BAR - 2, S - np.DOG.height - 1)
+assert np.with_sheet(black, np.playing_sheet(9, 38, None, None, S)).getbbox() == np.clock_picture([], nine).getbbox()
+for floor in floors:
+    for hour in range(24):
+        bare = np.with_sheet(black, np.playing_sheet(hour, 38, None, None, floor))
+        digits = sum(1 for p in bare.getdata() if p == (255, 255, 255))
+        for extra in (((72, "partly"), None), ((-12, "thunder"), None), (None, games[1]), (None, games[2]), (None, games[4])):
+            over = np.with_sheet(black, np.playing_sheet(hour, 38, *extra, floor))
+            lit = [any(max(over.getpixel((x, y))) > 100 for x in range(S)) for y in range(S)]
+            assert not any(lit[floor:]), (floor, hour, extra)
+            if (hour % 12 or 12) < 10:
+                # Same digits as without it, all still whole, and the extra is top left.
+                assert all(new == (255, 255, 255) for old, new in zip(bare.getdata(), over.getdata())
+                           if old == (255, 255, 255)), (floor, hour, extra)
+                differ = ImageChops.difference(bare, over).getbbox()
+                assert differ[2] <= S // 2 and differ[3] <= S // 2, (floor, hour, extra, differ)
+            else:
+                # Four whole digits (none of their white lost) and a line between the rows.
+                rows = [y for y in range(S) if lit[y]]
+                gaps = [y for y in range(rows[0], rows[-1]) if not lit[y]]
+                assert len(gaps) >= 2 and gaps[0] < gaps[-1], (floor, hour, extra, gaps)
+dimmed = np.with_sheet(styled, np.playing_sheet(9, 38, None, None, S - np.DOG.height - 1))
 assert dimmed.getpixel((0, S - 1)) < styled.getpixel((0, S - 1))
 barred = np.with_bar(dimmed, 40, 0)
 assert barred.getpixel((0, S - np.DOG.height + 5)) == (255, 255, 255) and cream in barred.getdata()
