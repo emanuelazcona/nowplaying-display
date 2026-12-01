@@ -58,6 +58,7 @@ DEFAULT_SETTINGS = {
     "progress_dog": 1,
     "progress_rainbow": 0,
     "playing_clock": 0,
+    "playing_clock_seconds": 3,
     "idle_clock": 1,
     "idle_dog": 1,
     "idle_weather": 1,
@@ -88,6 +89,7 @@ LIMITS = {
     "progress_dog": (0, 1),
     "progress_rainbow": (0, 1),
     "playing_clock": (0, 1),
+    "playing_clock_seconds": (0, 3600),
     "idle_clock": (0, 1),
     "idle_dog": (0, 1),
     "idle_weather": (0, 1),
@@ -115,6 +117,7 @@ GUIDE = {
     "progress_dog": "0 = off, 1 = a golden dachshund leads the progress line.",
     "progress_rainbow": "0 = white progress line, 1 = rainbow.",
     "playing_clock": "0 = off, 1 = the same clock as when idle (time, weather, score) over the cover while music plays, with the progress bar along the bottom.",
+    "playing_clock_seconds": "0 and up. Seconds of uninterrupted playing before that clock appears. Play, pause, skip or seek starts the count again.",
     "idle_clock": "0 = dark panel when idle, 1 = clock over the recently shown covers.",
     "idle_dog": "0 = off, 1 = the dachshund digs out of an edge of the idle clock, trots along it and digs back in.",
     "idle_weather": "0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock.",
@@ -166,6 +169,7 @@ GRID = 4                 # The idle clock sits on GRID x GRID recent covers.
 TILE = SIZE // GRID
 CLOCK_DIM = 0.3          # Brightness of the covers behind the clock, so the digits stand out.
 PLAYING_DIM = 0.5        # Brightness of the cover behind the clock while music plays.
+SEEK_SECONDS = 5         # A jump in the track bigger than this counts as a seek.
 CONFIG_PATH = os.path.join(HERE, "config.json")
 HISTORY_PATH = os.path.join(HERE, "history.png")
 SETTINGS_PATH = os.path.join(HERE, "settings.json")
@@ -1187,6 +1191,8 @@ class Poller(threading.Thread):
         self.arrived = threading.Event()   # Wakes the display loop for a new cover.
         self.progress = None    # (seconds played, length, when that was true), or None.
         self.history = load_history()      # Small recent covers, newest first.
+        self.track = None       # (title, cover address) of the item now playing.
+        self.changed_at = time.monotonic()   # The last play, pause, skip or seek.
         self.weather = Weather()
         self.scores = Scores()
 
@@ -1237,7 +1243,22 @@ class Poller(threading.Thread):
                 if is_playing and art_url and art_url != self.art_url:
                     cover = self.spotify.fetch_art(art_url)
 
+                # Anything that interrupts steady playing: a new item, play or
+                # pause, or a jump within the item.
+                track = (label, art_url)
+                new_track = is_playing and bool(label) and track != self.track
+                jumped = False
+                if not new_track and progress and self.progress:
+                    played, _, at = self.progress
+                    if self.is_playing:
+                        played += answered - at
+                    jumped = abs(progress[0] - played) > SEEK_SECONDS
+
                 with self.lock:
+                    if new_track or jumped or is_playing != self.is_playing:
+                        self.changed_at = time.monotonic()
+                    if new_track:
+                        self.track = track
                     self.is_playing = is_playing
                     self.progress = progress and progress + (answered,)
                     if is_playing:
@@ -1323,7 +1344,7 @@ def main():
     cover = None            # The unscaled cover now on the panel, or None if dark.
     cover_version = 0
     disc_source = None      # The styled cover the disc pictures are turned from.
-    disc_frames = {}        # Disc pictures already made, by position.
+    disc_frames = {}        # Disc pictures already made, by (position, has the ring).
     still = None            # The styled square cover, before the progress bar.
     idle_base = None        # The idle clock without the dog: (what it shows, picture).
     dog_act = None          # What the dog is doing on the idle clock, if anything.
@@ -1448,10 +1469,12 @@ def main():
         if values["progress_dog"] and fraction is not None:
             step = int(now * DOG_PACE) % 2 if is_playing else 0
 
-        # With playing_clock on, the time lies over the cover (with the weather
-        # or the game) and the progress is a bar along the bottom in both looks.
+        # With playing_clock on, once the music has played without interruption
+        # for a while, the clock lies over the cover (with the weather or the
+        # game) and the progress is a bar along the bottom in both looks.
         face = None
-        if values["playing_clock"]:
+        steady = is_playing and now - poller.changed_at >= values["playing_clock_seconds"]
+        if values["playing_clock"] and steady:
             # The clock stops short of whatever is along the bottom: the dog
             # with its trail, the bare bar, or nothing.
             if fraction is None:
@@ -1473,14 +1496,15 @@ def main():
             lit = None if fraction is None else int(fraction * (256 if face is None else SIZE))
             key = ("disc", position, lit, step, face)
             if key != last_drawn:
-                picture = disc_frames.get(position)
+                # The disc is a little smaller when it has the ring round it.
+                ringed = bool(values["progress_line"]) and face is None
+                picture = disc_frames.get((position, ringed))
                 if picture is None:
                     if disc_source is None:
                         disc_source = style(cover, values, DISC_SOURCE)
-                    ringed = values["progress_line"] and face is None
                     mask = DISC_MASK_RINGED if ringed else DISC_MASK
                     picture = disc_frame(disc_source, position * DISC_STEP, mask)
-                    disc_frames[position] = picture
+                    disc_frames[position, ringed] = picture
                 if face is not None:
                     # The disc keeps turning behind the clock, with a bar, not a ring.
                     picture = with_sheet(picture, playing_sheet(*face))

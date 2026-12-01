@@ -181,6 +181,7 @@ marked RESTARTS make the program restart itself, and the panel goes dark for a f
 | `progress_dog` | 1 | 0 = off, 1 = a golden dachshund leads the progress line. |
 | `progress_rainbow` | 0 | 0 = white progress line, 1 = rainbow. |
 | `playing_clock` | 0 | 0 = off, 1 = the same clock as when idle (time, weather, score) over the cover while music plays, with the progress bar along the bottom. |
+| `playing_clock_seconds` | 3 | 0 and up. Seconds of uninterrupted playing before that clock appears. Play, pause, skip or seek starts the count again. |
 | `idle_clock` | 1 | 0 = dark panel when idle, 1 = clock over the recently shown covers. |
 | `idle_dog` | 1 | 0 = off, 1 = the dachshund digs out of an edge of the idle clock, trots along it and digs back in. |
 | `idle_weather` | 1 | 0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock. |
