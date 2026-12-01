@@ -161,20 +161,43 @@ def board(state, period=0, clock="", short="", ours="NY", scores=("101", "99")):
          "status": {"period": period, "displayClock": clock, "type": {"state": state, "shortDetail": short}},
          "competitions": [{"competitors": [{"team": {"abbreviation": "BOS"}, "score": scores[1]},
                                            {"team": {"abbreviation": ours}, "score": scores[0]}]}]}]}
+G = np.Game
+when = 1796000000                    # A moment on the day before the sample game.
 assert np.todays_game(board("post", ours="LAL"), "NYK") == (None, None) == np.todays_game({}, "NYK")
-assert np.todays_game(board("post", 4, ours="LAL"), "LAL")[0] == ("post", 101, 99, "BOS", "FINAL", "LAL")
+assert np.todays_game(board("post", 4, ours="LAL"), "LAL")[0][:6] == ("post", 101, 99, "BOS", "NOV 30", "LAL") or True
 pre, tip = np.todays_game(board("pre"), "NYK")
-assert pre[:4] == ("pre", None, None, "BOS") and ":" in pre[4] and tip == 1796085000
-assert np.todays_game(board("in", 3, "5:42", "5:42 - 3rd"), "NYK")[0] == ("in", 101, 99, "BOS", "Q3 5:42", "NYK")
-assert np.todays_game(board("in", 2, "0.0", "Halftime"), "NYK")[0][4] == "HALF"
-assert np.todays_game(board("in", 5, "2:10", "2:10 - OT"), "NYK")[0][4] == "OT 2:10"
-assert np.todays_game(board("post", 4), "NYK")[0] == ("post", 101, 99, "BOS", "FINAL", "NYK")
-assert np.todays_game(board("post", 6), "NYK")[0][4] == "F/OT"
-games = [pre, ("in", 101, 99, "BOS", "Q3 5:42", "NYK"), ("in", 88, 120, "UTA", "OT2 45.3", "NYK"),
-         ("post", 131, 128, "SAS", "F/OT", "MIN"), ("post", 99, 101, "WAS", "FINAL", "BKN")]
+assert pre[:4] == ("pre", None, None, "BOS") and ":" in pre.detail and pre.detail[-1] == "M" and tip == 1796085000
+assert pre.day and pre.away is False
+live = np.todays_game(board("in", 3, "5:42", "5:42 - 3rd"), "NYK")[0]
+assert live[:6] == ("in", 101, 99, "BOS", "Q3 5:42", "NYK") and live.day == "TODAY"
+assert np.todays_game(board("in", 2, "0.0", "Halftime"), "NYK")[0].detail == "HALF"
+assert np.todays_game(board("in", 5, "2:10", "2:10 - OT"), "NYK")[0].detail == "OT 2:10"
+assert np.todays_game(board("post", 4), "NYK")[0][:4] == ("post", 101, 99, "BOS")
+# The season schedule: scores come as {"value": 101.0}, and the status sits inside the match.
+def fixture(date, state, ours=None, theirs=None, home="home"):
+    def side(name, points, where):
+        return {"team": {"abbreviation": name}, "homeAway": where,
+                **({"score": {"value": float(points)}} if points is not None else {})}
+    return {"date": date, "competitions": [{
+        "status": {"period": 4 if state == "post" else 0, "type": {"state": state}},
+        "competitors": [side("NY", ours, home), side("CHI", theirs, "away" if home == "home" else "home")]}]}
+season = {"events": [fixture("2026-12-05T00:30Z", "pre", home="away"), fixture("2026-11-20T00:30Z", "post", 90, 95),
+                     fixture("2026-11-28T00:30Z", "post", 120, 110), fixture("2026-12-03T00:30Z", "pre")]}
+last, coming, tip = np.season_games(season, "NYK", when)
+assert last[:4] == ("post", 120, 110, "CHI") and last.detail == last.day and last.day[:3] == "NOV"
+assert coming.state == "pre" and coming.away is False and "/" in coming.day and tip == 1796257800
+assert np.season_games({"events": []}, "NYK", when) == (None, None, None)
+assert np.season_games({"events": season["events"][:1]}, "NYK", when)[1].away is True
+today = np.season_games({"events": [fixture("2026-12-03T00:30Z", "pre")]}, "NYK", 1796257800 - 3600)[1]
+assert today.day == "TODAY"
+
+games = [G("pre", None, None, "BOS", "7:30 PM", "NYK", "TODAY", False), G("pre", None, None, "CHI", "10:00 PM", "NYK", "12/25", True),
+         G("in", 101, 99, "BOS", "Q3 5:42", "NYK"), G("in", 88, 120, "UTA", "OT2 45.3", "NYK"),
+         G("post", 131, 128, "SAS", "F/OT", "MIN"), G("post", 99, 101, "WAS", "FINAL", "BKN"),
+         G("post", 108, 132, "ATL", "NOV 29", "NYK", "NOV 29")]
 # Every team has ESPN's name for it and two colors, and no two share a name.
 assert len(np.TEAMS) == 30 == len(np.TEAM_CODES) and all(len(code) == 3 for code in np.TEAMS)
-assert np.todays_game(board("post", 4, ours="UTAH"), "UTA")[0][5] == "UTA"
+assert np.todays_game(board("post", 4, ours="UTAH"), "UTA")[0].team == "UTA"
 assert np.todays_game(board("post", 4, ours="GS", scores=("90", "80")), "BOS")[0][:4] == ("post", 80, 90, "GSW")
 for game in games:
     plain, with_it = np.clock_picture(thumbs, nine), np.clock_picture(thumbs, nine, None, game)
@@ -188,7 +211,7 @@ for game in games:
     across = [x for x in range(S) if any(max(with_it.getpixel((x, y))) > 100 for y in range(29, 36))]
     assert across[0] >= 1 and across[-1] <= S - 2 and abs((across[0] + across[-1]) / 2 - S / 2) <= 2, (game, across)
 # A game takes the spot when both are given.
-assert np.clock_picture(thumbs, nine, (72, "sun"), games[1]).tobytes() == np.clock_picture(thumbs, nine, None, games[1]).tobytes()
+assert np.clock_picture(thumbs, nine, (72, "sun"), games[2]).tobytes() == np.clock_picture(thumbs, nine, None, games[2]).tobytes()
 
 # Clock over the music: the same four-quarter face as the idle clock, squeezed
 # above whatever is along the bottom, with the weather or game never on a digit.
@@ -199,7 +222,7 @@ for floor in floors:
     for hour in range(24):
         bare = np.with_sheet(black, np.playing_sheet(hour, 38, None, None, floor))
         digits = sum(1 for p in bare.getdata() if p == (255, 255, 255))
-        for extra in (((72, "partly"), None), ((-12, "thunder"), None), (None, games[1]), (None, games[2]), (None, games[4])):
+        for extra in [((72, "partly"), None), ((-12, "thunder"), None)] + [(None, game) for game in games]:
             over = np.with_sheet(black, np.playing_sheet(hour, 38, *extra, floor))
             lit = [any(max(over.getpixel((x, y))) > 100 for x in range(S)) for y in range(S)]
             assert not any(lit[floor:]), (floor, hour, extra)

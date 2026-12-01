@@ -29,8 +29,8 @@ The code runs on the Pi. It is edited on another computer and copied over with `
   [Spotify developer dashboard](https://developer.spotify.com/dashboard) for a Client ID
   and secret.
 - [Open-Meteo](https://open-meteo.com/): the weather, with no account or key.
-- [ESPN's public scoreboard](https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard):
-  today's NBA scores, with no account or key. It is unofficial.
+- [ESPN's public scoreboard](https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard)
+  and team schedule feeds: NBA scores and fixtures, with no account or key. They are unofficial.
 - [ipinfo.io](https://ipinfo.io/): the rough location for the weather, from the Pi's
   internet address.
 - [Pillow](https://pillow.readthedocs.io/) for the pictures and
@@ -149,10 +149,17 @@ open-meteo.com for the weather there every 10 minutes while idle. The place is t
 town or one nearby, not the exact house.
 
 ## Scores
-On a day the team plays, the idle clock also shows the game, taking turns with the weather
-every 8 seconds: the tip-off time before it starts, the live score with the quarter and
-clock while it is on (updated every 20 seconds), and the final score afterwards. The data is
-ESPN's public scoreboard, which needs no account but is unofficial and could change.
+The clock also follows one NBA team, taking turns with the weather every 8 seconds in the
+same spot:
+
+- While a game is on: the weather, then the live score with the quarter and clock (updated
+  every 20 seconds).
+- Otherwise: the weather, then the last game's score with the date it was played, then the
+  next game with its opponent, date and tip-off time.
+
+The data is ESPN's public feeds, which need no account but are unofficial and could change.
+The season schedule is read every three hours, and the live scoreboard only from 20 minutes
+before a tip-off until the game ends.
 
 The team is the `team` setting in `settings.json`, as three letters in quotes. The default
 is `"NYK"`. The card uses that team's colors. The choices are:
@@ -185,7 +192,7 @@ marked RESTARTS make the program restart itself, and the panel goes dark for a f
 | `idle_clock` | 1 | 0 = dark panel when idle, 1 = clock over the recently shown covers. |
 | `idle_dog` | 1 | 0 = off, 1 = the dachshund digs out of an edge of the idle clock, trots along it and digs back in. |
 | `idle_weather` | 1 | 0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock. |
-| `idle_scores` | 1 | 0 = off, 1 = today's game for your team on the clock, taking turns with the weather. |
+| `idle_scores` | 1 | 0 = off, 1 = your team's live game, or its last and next games, on the clock, taking turns with the weather. |
 | `team` | "NYK" | The NBA team to follow, as three letters in quotes, like "NYK", "BOS" or "LAL". See Scores above. |
 | `poll_seconds` | 5 | 1 to 60. How often to ask Spotify what is playing. |
 | `idle_blank_seconds` | 300 | 10 and up. Idle (clock or dark panel) after this long with nothing playing. |

@@ -20,6 +20,7 @@ the weather outside and today's basketball score taking turns.
 """
 
 import calendar
+import collections
 import functools
 import io
 import json
@@ -121,7 +122,7 @@ GUIDE = {
     "idle_clock": "0 = dark panel when idle, 1 = clock over the recently shown covers.",
     "idle_dog": "0 = off, 1 = the dachshund digs out of an edge of the idle clock, trots along it and digs back in.",
     "idle_weather": "0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock.",
-    "idle_scores": "0 = off, 1 = today's game for your team on the clock, taking turns with the weather.",
+    "idle_scores": "0 = off, 1 = your team's live game, or its last and next games, on the clock, taking turns with the weather.",
     "team": "The NBA team to follow, as three letters in quotes, like \"NYK\", \"BOS\" or \"LAL\". The README lists them all.",
     "poll_seconds": "1 to 60. How often to ask Spotify what is playing.",
     "idle_blank_seconds": "10 and up. Idle (clock or dark panel) after this long with nothing playing.",
@@ -182,9 +183,12 @@ WEATHER_STALE = 7200     # Weather older than this is not shown.
 # Scores come from ESPN's public scoreboard: free, no account, but unofficial,
 # so it may change without notice. The team to follow is the "team" setting.
 SCORES_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
+SEASON_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/{}/schedule"
+SEASON_SECONDS = 3 * 3600        # How often to read the season schedule again.
+NET_TIMEOUT = 15         # Seconds to wait on the weather and scores. A busy Pi Zero is slow to connect.
 RIVAL_COLOR = (175, 185, 205)
 LIVE_COLOR = (255, 60, 50)
-SCORES_STALE = 1800      # A score older than this is not shown.
+SCORES_STALE = 12 * 3600 # Last and next game older than this are not shown.
 TURN_SECONDS = 8         # How long the weather and the score each stay up.
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 NOW_PLAYING_URL = (
@@ -813,58 +817,95 @@ def draw_text(draw, text, x, y, fill):
     draw.point(dots, fill=fill)
 
 
-def todays_game(data, team):
-    """Pick the team's game out of ESPN's scoreboard for today. team is one of
-    the three-letter names in TEAMS. Returns (game, tip) or (None, None).
-    game is (state, ours, theirs, rival, detail, team):
-    state is "pre", "in" or "post", the scores are None before the game, and
-    detail is the tip-off time, the quarter and clock, or FINAL. tip is when
-    it starts, in seconds since 1970."""
-    for event in data.get("events", []):
-        sides = event["competitions"][0]["competitors"]
-        ours = [side for side in sides if side["team"]["abbreviation"] == TEAMS[team][0]]
-        if not ours:
-            continue
-        theirs = [side for side in sides if side is not ours[0]][0]
-        rival = theirs["team"]["abbreviation"]
-        rival = TEAM_CODES.get(rival, rival[:3])
-        status = event["status"]
-        state = status["type"]["state"]
-        period = status.get("period") or 0
-        tip = calendar.timegm(time.strptime(event["date"], "%Y-%m-%dT%H:%MZ"))
-        if state == "pre":
-            local = time.localtime(tip)
-            return ("pre", None, None, rival,
-                    f"{local.tm_hour % 12 or 12}:{local.tm_min:02d}", team), tip
-        if state == "in":
-            if "half" in status["type"].get("shortDetail", "").lower():
-                detail = "HALF"
-            else:
-                quarter = f"Q{period}" if period <= 4 else "OT" + (str(period - 4) if period > 5 else "")
-                detail = f"{quarter} {status.get('displayClock', '')}".strip()
+# One game for the clock. state is "pre", "in" or "post". The scores are None
+# before the game. detail is the tip-off time, the quarter and clock, or how it
+# ended. day says when: TODAY, or a date. away is whether our team is visiting.
+Game = collections.namedtuple("Game", "state ours theirs rival detail team day away",
+                              defaults=("", False))
+
+
+def read_game(event, team, now=None):
+    """One event from either of ESPN's feeds as (Game, tip), or None if the
+    team is not in it. tip is when it starts, in seconds since 1970."""
+    match = event["competitions"][0]
+    ours = [side for side in match["competitors"] if side["team"]["abbreviation"] == TEAMS[team][0]]
+    if not ours:
+        return None
+    theirs = [side for side in match["competitors"] if side is not ours[0]][0]
+    rival = TEAM_CODES.get(theirs["team"]["abbreviation"], theirs["team"]["abbreviation"][:3])
+    away = ours[0].get("homeAway") == "away"
+    status = event.get("status") or match["status"]
+    state = status["type"]["state"]
+    period = status.get("period") or 0
+    tip = calendar.timegm(time.strptime(event["date"], "%Y-%m-%dT%H:%MZ"))
+    local, today = time.localtime(tip), time.localtime(now)
+    is_today = local[:3] == today[:3]
+    if state == "pre":
+        day = "TODAY" if is_today else f"{local.tm_mon}/{local.tm_mday}"
+        clock = f"{local.tm_hour % 12 or 12}:{local.tm_min:02d} {'AM' if local.tm_hour < 12 else 'PM'}"
+        return Game("pre", None, None, rival, clock, team, day, away), tip
+
+    def points(side):       # One feed gives "101", the other {"value": 101.0}.
+        score = side["score"]
+        return int(float(score["value"] if isinstance(score, dict) else score))
+
+    if state == "in":
+        if "half" in status["type"].get("shortDetail", "").lower():
+            detail = "HALF"
         else:
-            state, detail = "post", "FINAL" if period <= 4 else "F/OT"
-        return (state, int(ours[0]["score"]), int(theirs["score"]), rival, detail, team), tip
+            quarter = f"Q{period}" if period <= 4 else "OT" + (str(period - 4) if period > 5 else "")
+            detail = f"{quarter} {status.get('displayClock', '')}".strip()
+        return Game("in", points(ours[0]), points(theirs), rival, detail, team, "TODAY", away), tip
+    day = "TODAY" if is_today else time.strftime("%b", local).upper() + f" {local.tm_mday}"
+    detail = ("FINAL" if period <= 4 else "F/OT") if is_today else day
+    return Game("post", points(ours[0]), points(theirs), rival, detail, team, day, away), tip
+
+
+def todays_game(data, team):
+    """The team's game on ESPN's scoreboard for today, as (Game, tip), or
+    (None, None) if it does not play today."""
+    for event in data.get("events", []):
+        found = read_game(event, team)
+        if found:
+            return found
     return None, None
 
 
+def season_games(data, team, now=None):
+    """From ESPN's season schedule for the team: (last, coming, tip). last is
+    the most recent finished game, coming the next one not finished, and tip
+    when that one starts. Any of them is None if there is no such game."""
+    now = time.time() if now is None else now
+    last = coming = tip = None
+    for event in sorted(data.get("events", []), key=lambda event: event["date"]):
+        found = read_game(event, team, now)
+        if not found:
+            continue
+        if found[0].state == "post":
+            last = found[0]
+        elif coming is None:
+            coming, tip = found
+    return last, coming, tip
+
+
 def draw_score(picture, game, small, line=None, tight=False):
-    """Put today's game on the idle clock, where the weather goes: the top left
-    quarter, or one small line when small: in the very middle unless line
-    gives another row for it. tight squeezes the big version into fewer rows."""
-    state, ours, theirs, rival, detail, team = game
+    """Put a game on the clock, where the weather goes: the top left quarter,
+    or one small line when small: in the very middle unless line gives another
+    row for it. tight squeezes the big version into fewer rows. A game to come
+    shows who, where and when; one under way or over shows the score."""
+    state, ours, theirs, rival, detail, team, day, away = Game(*game)
     _, team_color, team_line = TEAMS[team]
     draw = ImageDraw.Draw(picture)
     half = SIZE // 2
     white, dim = (255, 255, 255), (150, 150, 150)
     live = LIVE_COLOR if state == "in" else dim
     if small:
-        # One line: our score in the team color, theirs, then how far along.
+        # One line. To come: who, the day and the time. Otherwise our score in
+        # the team color, theirs, then how far along or when it was.
         if state == "pre":
-            parts = [(team, team_color), (detail, white)]
+            parts = [(rival, team_color), (day, white), (detail.split()[0], white)]
         else:
-            parts = [(f"{ours}-", team_color), (str(theirs), white),
-                     (detail if state == "in" else "F", live)]
+            parts = [(f"{ours}-", team_color), (str(theirs), white), (detail, live)]
         gaps = [1 if text.endswith("-") else 3 for text, _ in parts]
         x = (SIZE - sum(text_width(text) + gap for (text, _), gap in zip(parts, gaps)) + gaps[-1]) // 2
         for (text, color), gap in zip(parts, gaps):
@@ -887,6 +928,10 @@ def draw_score(picture, game, small, line=None, tight=False):
                 for char, wide in zip(str(points), widths):
                     draw_digit(draw, char, x, y, grow, fill, wide, 7, 1)
                     x += wide + 2
+        elif state == "pre":
+            # No score yet: the day beside our name, and AT or VS beside theirs.
+            note = (day, white) if i == 0 else ("AT" if away else "VS", dim)
+            draw_text(draw, note[0], half - 1 - text_width(note[0]), y + 1, note[1])
     draw.line((1, rule, half - 2, rule), fill=team_line)
     color = team_color if state == "pre" else white if state == "in" else dim
     dot = state == "in" and text_width(detail) + 4 <= half - 2
@@ -1109,11 +1154,11 @@ class Weather:
         self.tried_at = time.monotonic()
         try:
             if self.place is None:
-                answer = requests.get(PLACE_URL, timeout=5)
+                answer = requests.get(PLACE_URL, timeout=NET_TIMEOUT)
                 answer.raise_for_status()
                 latitude, longitude = answer.json()["loc"].split(",")
                 self.place = (float(latitude), float(longitude))
-            answer = requests.get(WEATHER_URL, timeout=5, params={
+            answer = requests.get(WEATHER_URL, timeout=NET_TIMEOUT, params={
                 "latitude": self.place[0], "longitude": self.place[1],
                 "current": "temperature_2m,weather_code,is_day",
                 "temperature_unit": "fahrenheit",
@@ -1131,46 +1176,71 @@ class Weather:
 
 
 class Scores:
-    """Today's game for the chosen team, looked up now and then while idle:
-    often while the game is on, rarely otherwise."""
+    """The chosen team's games: the last one, the next one, and the one being
+    played now. The season schedule is read every few hours. The live
+    scoreboard is only read around a game, and then often."""
 
     def __init__(self):
-        self.tried_at = None    # When the score was last asked for.
-        self.wait = 0           # How long to leave it before asking again.
-        self.found = None       # The game, as todays_game gives it. None: no game today.
-        self.team = None        # The team that game was looked up for.
-        self.found_at = 0.0
+        self.team = None        # The team all of this was looked up for.
+        self.season_at = None   # When the schedule was last asked for,
+        self.season_ok = None   # and when it last answered.
+        self.last = None        # The most recent finished game.
+        self.coming = None      # The next game,
+        self.tip = None         # and when it starts, in seconds since 1970.
+        self.board_at = None    # When the live scoreboard was last asked for.
+        self.live = None        # The game under way,
+        self.live_at = 0.0      # and when that was last heard.
 
     def now(self):
-        """The game, or None if there is none today or the news is too old."""
-        if self.found and time.monotonic() - self.found_at < SCORES_STALE:
-            return self.found
-        return None
+        """The games to show, in order: the live one alone, or the last one
+        and the next one. Empty if nothing is known or the news is too old."""
+        if self.live and time.monotonic() - self.live_at < 300:
+            return (self.live,)
+        if self.season_ok is None or time.monotonic() - self.season_ok > SCORES_STALE:
+            return ()
+        return tuple(game for game in (self.last, self.coming) if game)
+
+    def fetch(self, url):
+        answer = requests.get(url, timeout=NET_TIMEOUT)
+        answer.raise_for_status()
+        return answer.json()
 
     def refresh(self, team):
-        """Look the score up if it is time to. A failure is logged and tried
+        """Look things up if it is time to. A failure is logged and tried
         again later; it never stops the program."""
         if team != self.team:               # The setting changed: start over.
-            self.team, self.tried_at, self.found = team, None, None
-        if self.tried_at is not None and time.monotonic() - self.tried_at < self.wait:
-            return
-        self.tried_at, self.wait = time.monotonic(), 600
+            self.__init__()
+            self.team = team
+        now = time.monotonic()
         try:
-            answer = requests.get(SCORES_URL, timeout=5)
-            answer.raise_for_status()
-            found, tip = todays_game(answer.json(), team)
+            if self.season_at is None or now - self.season_at > SEASON_SECONDS:
+                self.season_at = now
+                last, coming, self.tip = season_games(
+                    self.fetch(SEASON_URL.format(TEAMS[team][0].lower())), team)
+                if (last, coming) != (self.last, self.coming):
+                    for title, game in (("Last game", last), ("Next game", coming)):
+                        if game:
+                            log(f"{title}: {team} {'at' if game.away else 'vs'} {game.rival}, "
+                                + (f"{game.ours}-{game.theirs}, " if game.state == "post" else "")
+                                + f"{game.day} {game.detail if game.state == 'pre' else ''}".strip())
+                self.last, self.coming, self.season_ok = last, coming, now
+            # From 20 minutes before the tip-off until the game is over, follow
+            # the live scoreboard.
+            near = self.tip is not None and time.time() > self.tip - 1200
+            wait = 20 if self.live else 30
+            if (near or self.live) and (self.board_at is None or now - self.board_at > wait):
+                self.board_at = now
+                game, _ = todays_game(self.fetch(SCORES_URL), team)
+                if game and game.state == "in":
+                    if game != self.live:
+                        log(f"Game: {team} {game.ours} {game.rival} {game.theirs} {game.detail}")
+                    self.live, self.live_at = game, now
+                elif self.live or (game and game.state == "post"):
+                    # It just ended: read the schedule again for the final
+                    # score and the game after this one.
+                    self.live, self.season_at = None, None
         except (requests.RequestException, KeyError, ValueError, TypeError, IndexError) as err:
             log(f"Scores not available, will try again later: {err!r}")
-            return
-        if found and found != self.found:
-            state, ours, theirs, rival, detail, _ = found
-            log(f"Game: {team} {'' if ours is None else ours} {rival} "
-                f"{'' if theirs is None else theirs} {detail}")
-        self.found, self.found_at = found, time.monotonic()
-        if found and found[0] == "in":
-            self.wait = 20                  # Live: keep up with the game.
-        elif found and found[0] == "pre" and tip - time.time() < 1200:
-            self.wait = 30                  # About to start: catch the tip-off.
 
 
 class Poller(threading.Thread):
@@ -1367,16 +1437,15 @@ def main():
         canvas = matrix.SwapOnVSync(canvas)
 
     def extras():
-        """The weather and today's game for the clock, as (weather, game).
-        When both are known they take turns, so one of them is None."""
-        weather = poller.weather.now() if values["idle_weather"] else None
-        game = poller.scores.now() if values["idle_scores"] else None
-        if weather and game:
-            if int(now / TURN_SECONDS) % 2:
-                weather = None
-            else:
-                game = None
-        return weather, game
+        """What goes beside the clock right now, as (weather, game): one of
+        them is None. They take turns: the weather, then the live game, or
+        the weather, then the last game, then the next one."""
+        cards = []
+        if values["idle_weather"] and poller.weather.now():
+            cards.append((poller.weather.now(), None))
+        if values["idle_scores"]:
+            cards += [(None, game) for game in poller.scores.now()]
+        return cards[int(now / TURN_SECONDS) % len(cards)] if cards else (None, None)
 
     def forget_pictures():
         nonlocal disc_source, last_drawn, still, idle_base
