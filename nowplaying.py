@@ -185,7 +185,8 @@ WEATHER_STALE = 7200     # Weather older than this is not shown.
 SCORES_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
 SEASON_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/{}/schedule"
 SEASON_SECONDS = 3 * 3600        # How often to read the season schedule again.
-NET_TIMEOUT = 15         # Seconds to wait on the weather and scores. A busy Pi Zero is slow to connect.
+NET_TIMEOUT = 60         # Seconds to wait on the weather and scores. A busy Pi Zero can take
+                         # a long time just to open a secure connection.
 RIVAL_COLOR = (175, 185, 205)
 LIVE_COLOR = (255, 60, 50)
 SCORES_STALE = 12 * 3600 # Last and next game older than this are not shown.
@@ -1135,6 +1136,7 @@ class Weather:
     """The weather outside, looked up now and then while the panel is idle."""
 
     def __init__(self):
+        self.net = requests.Session()      # Keeps connections open between lookups.
         self.place = None       # (latitude, longitude), once known.
         self.tried_at = None    # When the weather was last asked for.
         self.found = None       # (degrees Fahrenheit, kind of weather).
@@ -1154,11 +1156,11 @@ class Weather:
         self.tried_at = time.monotonic()
         try:
             if self.place is None:
-                answer = requests.get(PLACE_URL, timeout=NET_TIMEOUT)
+                answer = self.net.get(PLACE_URL, timeout=NET_TIMEOUT)
                 answer.raise_for_status()
                 latitude, longitude = answer.json()["loc"].split(",")
                 self.place = (float(latitude), float(longitude))
-            answer = requests.get(WEATHER_URL, timeout=NET_TIMEOUT, params={
+            answer = self.net.get(WEATHER_URL, timeout=NET_TIMEOUT, params={
                 "latitude": self.place[0], "longitude": self.place[1],
                 "current": "temperature_2m,weather_code,is_day",
                 "temperature_unit": "fahrenheit",
@@ -1181,6 +1183,7 @@ class Scores:
     scoreboard is only read around a game, and then often."""
 
     def __init__(self):
+        self.net = requests.Session()      # Keeps connections open between lookups.
         self.team = None        # The team all of this was looked up for.
         self.season_at = None   # When the schedule was last asked for,
         self.season_ok = None   # and when it last answered.
@@ -1201,7 +1204,7 @@ class Scores:
         return tuple(game for game in (self.last, self.coming) if game)
 
     def fetch(self, url):
-        answer = requests.get(url, timeout=NET_TIMEOUT)
+        answer = self.net.get(url, timeout=NET_TIMEOUT)
         answer.raise_for_status()
         return answer.json()
 
@@ -1286,7 +1289,24 @@ class Poller(threading.Thread):
             self.art_url = None
             self.cover = None
 
+    def lookups(self):
+        """The weather and the scores, in a thread of their own. They can be
+        very slow on a busy Pi, and must never hold up asking Spotify what is
+        playing. They are only wanted while a clock can be on the panel."""
+        while True:
+            try:
+                values = self.settings.values
+                if not self.is_playing or values["playing_clock"]:
+                    if values["idle_weather"]:
+                        self.weather.refresh()
+                    if values["idle_scores"]:
+                        self.scores.refresh(values["team"])
+            except Exception as err:    # Keep going whatever happens.
+                log(f"Unexpected problem with the weather or scores: {err!r}")
+            time.sleep(5)
+
     def run(self):
+        threading.Thread(target=self.lookups, daemon=True).start()
         last_state = None
         while True:
             remaining = None
@@ -1346,14 +1366,6 @@ class Poller(threading.Thread):
                     save_history(self.history)
                     log(f"Showing: {label} (Spotify answered in {answered - started:.2f}s, "
                         f"cover downloaded in {time.monotonic() - answered:.2f}s)")
-
-                # Only while nothing plays, so music is never kept waiting,
-                # unless the clock is shown over the music too.
-                wanted = not is_playing or self.settings.values["playing_clock"]
-                if wanted and self.settings.values["idle_weather"]:
-                    self.weather.refresh()
-                if wanted and self.settings.values["idle_scores"]:
-                    self.scores.refresh(self.settings.values["team"])
 
             except LoginRejected as err:
                 self.fatal = str(err)
