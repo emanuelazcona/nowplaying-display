@@ -16,9 +16,10 @@ Two looks, switched with "spinning_disc" in settings.json:
 
 Extras, each with its own switch in settings.json: a progress line that fills
 as the track plays, and when idle a clock over the recently shown covers, with
-the weather outside.
+the weather outside and today's basketball score taking turns.
 """
 
+import calendar
 import functools
 import io
 import json
@@ -59,6 +60,7 @@ DEFAULT_SETTINGS = {
     "idle_clock": 1,
     "idle_dog": 1,
     "idle_weather": 1,
+    "idle_scores": 1,
     # Timing: applied instantly.
     "poll_seconds": 5,
     "idle_blank_seconds": 300,
@@ -86,6 +88,7 @@ LIMITS = {
     "idle_clock": (0, 1),
     "idle_dog": (0, 1),
     "idle_weather": (0, 1),
+    "idle_scores": (0, 1),
     "poll_seconds": (1, 60),
     "idle_blank_seconds": (10, 86400),
     "pwm_bits": (1, 11),
@@ -111,6 +114,7 @@ GUIDE = {
     "idle_clock": "0 = dark panel when idle, 1 = clock over the recently shown covers.",
     "idle_dog": "0 = off, 1 = the dachshund digs out of an edge of the idle clock, trots along it and digs back in.",
     "idle_weather": "0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock.",
+    "idle_scores": "0 = off, 1 = today's Knicks game on the idle clock, taking turns with the weather.",
     "poll_seconds": "1 to 60. How often to ask Spotify what is playing.",
     "idle_blank_seconds": "10 and up. Idle (clock or dark panel) after this long with nothing playing.",
     "pwm_bits": "1 to 11. Color depth. Higher = smoother shading, slower redraw. RESTARTS.",
@@ -144,6 +148,18 @@ PLACE_URL = "https://ipinfo.io/json"
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 WEATHER_SECONDS = 600    # How often to look the weather up while idle.
 WEATHER_STALE = 7200     # Weather older than this is not shown.
+# Scores come from ESPN's public scoreboard: free, no account, but unofficial,
+# so it may change without notice. TEAM is ESPN's short name for the team to
+# follow and TEAM_LABEL is what the panel calls it.
+SCORES_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
+TEAM = "NY"
+TEAM_LABEL = "NYK"
+TEAM_COLOR = (245, 132, 38)              # Knicks orange.
+TEAM_LINE = (0, 107, 182)                # Knicks blue.
+RIVAL_COLOR = (175, 185, 205)
+LIVE_COLOR = (255, 60, 50)
+SCORES_STALE = 1800      # A score older than this is not shown.
+TURN_SECONDS = 8         # How long the weather and the score each stay up.
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 NOW_PLAYING_URL = (
     "https://api.spotify.com/v1/me/player/currently-playing?additional_types=episode"
@@ -727,9 +743,120 @@ def draw_weather(picture, weather, small):
         draw_degrees(draw, degrees, left, 20, 6, 10, 2, 2, grow, fill)
 
 
-def clock_picture(history, now, weather=None):
+# Small letters, 3 pixels wide and 5 tall, for team names and game status.
+# Each digit is one row, top to bottom: 4 lights the left pixel, 2 the middle,
+# 1 the right.
+LETTERS = {
+    "A": "25755", "B": "65656", "C": "34443", "D": "65556", "E": "74647", "F": "74644",
+    "G": "34553", "H": "55755", "I": "72227", "J": "11152", "K": "55655", "L": "44447",
+    "M": "57755", "N": "65555", "O": "25552", "P": "65644", "Q": "25573", "R": "65655",
+    "S": "34216", "T": "72222", "U": "55557", "V": "55552", "W": "55775", "X": "55255",
+    "Y": "55222", "Z": "71247", "0": "75557", "1": "26227", "2": "61247", "3": "61216",
+    "4": "55711", "5": "74616", "6": "34652", "7": "71222", "8": "25252", "9": "25316",
+    " ": "00000", ".": "00002", ":": "02020", "/": "11244", "-": "00700",
+}
+
+
+def text_width(text):
+    return len(text) * 4 - 1
+
+
+def draw_text(draw, text, x, y, fill):
+    """Small outlined capital letters with their top left corner at x, y."""
+    dots = [(x + i * 4 + column, y + row)
+            for i, char in enumerate(text.upper())
+            for row, bits in enumerate(LETTERS.get(char, LETTERS["-"]))
+            for column in range(3) if int(bits) & (4 >> column)]
+    for dot_x, dot_y in dots:
+        draw.rectangle((dot_x - 1, dot_y - 1, dot_x + 1, dot_y + 1), fill=(0, 0, 0))
+    draw.point(dots, fill=fill)
+
+
+def todays_game(data, team=TEAM):
+    """Pick the team's game out of ESPN's scoreboard for today. Returns
+    (game, tip) or (None, None). game is (state, ours, theirs, rival, detail):
+    state is "pre", "in" or "post", the scores are None before the game, and
+    detail is the tip-off time, the quarter and clock, or FINAL. tip is when
+    it starts, in seconds since 1970."""
+    for event in data.get("events", []):
+        sides = event["competitions"][0]["competitors"]
+        ours = [side for side in sides if side["team"]["abbreviation"] == team]
+        if not ours:
+            continue
+        theirs = [side for side in sides if side is not ours[0]][0]
+        status = event["status"]
+        state = status["type"]["state"]
+        period = status.get("period") or 0
+        tip = calendar.timegm(time.strptime(event["date"], "%Y-%m-%dT%H:%MZ"))
+        if state == "pre":
+            local = time.localtime(tip)
+            return ("pre", None, None, theirs["team"]["abbreviation"],
+                    f"{local.tm_hour % 12 or 12}:{local.tm_min:02d}"), tip
+        if state == "in":
+            if "half" in status["type"].get("shortDetail", "").lower():
+                detail = "HALF"
+            else:
+                quarter = f"Q{period}" if period <= 4 else "OT" + (str(period - 4) if period > 5 else "")
+                detail = f"{quarter} {status.get('displayClock', '')}".strip()
+        else:
+            state, detail = "post", "FINAL" if period <= 4 else "F/OT"
+        return (state, int(ours[0]["score"]), int(theirs["score"]),
+                theirs["team"]["abbreviation"], detail), tip
+    return None, None
+
+
+def draw_score(picture, game, small):
+    """Put today's game on the idle clock, where the weather goes: the top left
+    quarter, or a line in the very middle at 10, 11 and 12 o'clock."""
+    state, ours, theirs, rival, detail = game
+    draw = ImageDraw.Draw(picture)
+    half = SIZE // 2
+    white, dim = (255, 255, 255), (150, 150, 150)
+    live = LIVE_COLOR if state == "in" else dim
+    if small:
+        # One line: our score in the team color, theirs, then how far along.
+        if state == "pre":
+            parts = [(TEAM_LABEL, TEAM_COLOR), (detail, white)]
+        else:
+            parts = [(f"{ours}-", TEAM_COLOR), (str(theirs), white),
+                     (detail if state == "in" else "F", live)]
+        gaps = [1 if text.endswith("-") else 3 for text, _ in parts]
+        x = (SIZE - sum(text_width(text) + gap for (text, _), gap in zip(parts, gaps)) + gaps[-1]) // 2
+        for (text, color), gap in zip(parts, gaps):
+            draw_text(draw, text, x, half - 2, color)
+            x += text_width(text) + gap
+        return
+    # Two rows, name on the left and score on the right, ours first. The side
+    # in front has the brighter score. Under a thin line, how far along it is.
+    rows = [(TEAM_LABEL, ours, theirs, TEAM_COLOR), (rival[:3], theirs, ours, RIVAL_COLOR)]
+    for i, (name, points, other, color) in enumerate(rows):
+        y = 2 + i * 9
+        draw_text(draw, name, 1, y + 1, color)
+        if points is not None:
+            # A 1 is drawn as a single bar, so 101 does not read as 10 1.
+            widths = [1 if char == "1" else 5 for char in str(points)]
+            left = half - 1 - (sum(widths) + 2 * (len(widths) - 1))
+            for grow, fill in ((1, (0, 0, 0)), (0, white if points >= other else dim)):
+                x = left
+                for char, wide in zip(str(points), widths):
+                    draw_digit(draw, char, x, y, grow, fill, wide, 7, 1)
+                    x += wide + 2
+    draw.line((1, 20, half - 2, 20), fill=TEAM_LINE)
+    color = TEAM_COLOR if state == "pre" else white if state == "in" else dim
+    dot = state == "in" and text_width(detail) + 4 <= half - 2
+    if state == "in" and not dot:
+        color = LIVE_COLOR                  # No room for the dot: red letters instead.
+    x = max(0, (half - text_width(detail) - (4 if dot else 0)) // 2)
+    if dot:                                 # A red dot says the game is on now.
+        draw.rectangle((x - 1, 23, x + 2, 27), fill=(0, 0, 0))
+        draw.rectangle((x, 24, x + 1, 26), fill=LIVE_COLOR)
+        x += 4
+    draw_text(draw, detail, x, 23, color)
+
+
+def clock_picture(history, now, weather=None, game=None):
     """The time as big digits, hours over minutes, on the recent covers, with
-    the weather if it is known."""
+    today's game if one is given, or else the weather if it is known."""
     picture = Image.new("RGB", (SIZE, SIZE))
     if history:
         for i in range(GRID * GRID):      # Fewer covers than tiles: repeat them.
@@ -737,9 +864,11 @@ def clock_picture(history, now, weather=None):
         picture = ImageEnhance.Brightness(picture).enhance(CLOCK_DIM)
     # At 10, 11 and 12 o'clock the weather goes in the middle, so the digits
     # make room for it.
-    small = bool(weather) and (now.tm_hour % 12 or 12) >= 10
+    small = bool(weather or game) and (now.tm_hour % 12 or 12) >= 10
     draw_time(ImageDraw.Draw(picture), now.tm_hour, now.tm_min, roomy=small)
-    if weather:
+    if game:
+        draw_score(picture, game, small)
+    elif weather:
         draw_weather(picture, weather, small)
     return picture
 
@@ -930,6 +1059,46 @@ class Weather:
         self.found, self.found_at = found, time.monotonic()
 
 
+class Scores:
+    """Today's game for TEAM, looked up now and then while the panel is idle:
+    often while the game is on, rarely otherwise."""
+
+    def __init__(self):
+        self.tried_at = None    # When the score was last asked for.
+        self.wait = 0           # How long to leave it before asking again.
+        self.found = None       # The game, as todays_game gives it. None: no game today.
+        self.found_at = 0.0
+
+    def now(self):
+        """The game, or None if there is none today or the news is too old."""
+        if self.found and time.monotonic() - self.found_at < SCORES_STALE:
+            return self.found
+        return None
+
+    def refresh(self):
+        """Look the score up if it is time to. A failure is logged and tried
+        again later; it never stops the program."""
+        if self.tried_at is not None and time.monotonic() - self.tried_at < self.wait:
+            return
+        self.tried_at, self.wait = time.monotonic(), 600
+        try:
+            answer = requests.get(SCORES_URL, timeout=5)
+            answer.raise_for_status()
+            found, tip = todays_game(answer.json())
+        except (requests.RequestException, KeyError, ValueError, TypeError, IndexError) as err:
+            log(f"Scores not available, will try again later: {err!r}")
+            return
+        if found and found != self.found:
+            state, ours, theirs, rival, detail = found
+            log(f"Game: {TEAM_LABEL} {'' if ours is None else ours} {rival} "
+                f"{'' if theirs is None else theirs} {detail}")
+        self.found, self.found_at = found, time.monotonic()
+        if found and found[0] == "in":
+            self.wait = 20                  # Live: keep up with the game.
+        elif found and found[0] == "pre" and tip - time.time() < 1200:
+            self.wait = 30                  # About to start: catch the tip-off.
+
+
 class Poller(threading.Thread):
     """Asks Spotify what is playing, in the background, so the picture on the
     panel never has to wait for the network."""
@@ -949,6 +1118,7 @@ class Poller(threading.Thread):
         self.progress = None    # (seconds played, length, when that was true), or None.
         self.history = load_history()      # Small recent covers, newest first.
         self.weather = Weather()
+        self.scores = Scores()
 
     def fraction(self):
         """How far through the current item playback is, 0 to 1. None if unknown."""
@@ -1019,6 +1189,8 @@ class Poller(threading.Thread):
                 # Only while nothing plays, so music is never kept waiting.
                 if not is_playing and self.settings.values["idle_weather"]:
                     self.weather.refresh()
+                if not is_playing and self.settings.values["idle_scores"]:
+                    self.scores.refresh()
 
             except LoginRejected as err:
                 self.fatal = str(err)
@@ -1171,11 +1343,17 @@ def main():
                 dog_act = None
             clock = time.localtime()
             weather = poller.weather.now() if values["idle_weather"] else None
-            face = (clock.tm_hour, clock.tm_min, weather)
+            game = poller.scores.now() if values["idle_scores"] else None
+            if weather and game:            # They take turns in the same spot.
+                if int(now / TURN_SECONDS) % 2:
+                    weather = None
+                else:
+                    game = None
+            face = (clock.tm_hour, clock.tm_min, weather, game)
             key = ("clock", face, pose)
             if key != last_drawn:
                 if idle_base is None or idle_base[0] != face:
-                    idle_base = (face, clock_picture(poller.history, clock, weather))
+                    idle_base = (face, clock_picture(poller.history, clock, weather, game))
                 picture = idle_base[1]
                 if pose is not None:
                     picture = picture.copy()

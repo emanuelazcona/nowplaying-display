@@ -150,6 +150,41 @@ for kind in np.SKIES:
         across = [x for x in range(S) if any(max(with_it.getpixel((x, y))) > 150 for y in range(29, 36))]
         assert across[-1] - across[0] < 17 and abs((across[0] + across[-1]) / 2 - S / 2) <= 1.5, (kind, degrees, across)
 
+# Scores: the game is picked out of the scoreboard in every state, and the
+# score card stays in its place and never covers a clock digit.
+def board(state, period=0, clock="", short="", ours="NY", scores=("101", "99")):
+    return {"events": [
+        {"date": "2026-12-01T00:00Z", "status": {"period": 4, "type": {"state": "post"}},
+         "competitions": [{"competitors": [{"team": {"abbreviation": "CHA"}, "score": "1"},
+                                           {"team": {"abbreviation": "WSH"}, "score": "2"}]}]},
+        {"date": "2026-12-01T00:30Z",
+         "status": {"period": period, "displayClock": clock, "type": {"state": state, "shortDetail": short}},
+         "competitions": [{"competitors": [{"team": {"abbreviation": "BOS"}, "score": scores[1]},
+                                           {"team": {"abbreviation": ours}, "score": scores[0]}]}]}]}
+assert np.todays_game(board("post", ours="LAL")) == (None, None) == np.todays_game({})
+pre, tip = np.todays_game(board("pre"))
+assert pre[:4] == ("pre", None, None, "BOS") and ":" in pre[4] and tip == 1796085000
+assert np.todays_game(board("in", 3, "5:42", "5:42 - 3rd"))[0] == ("in", 101, 99, "BOS", "Q3 5:42")
+assert np.todays_game(board("in", 2, "0.0", "Halftime"))[0][4] == "HALF"
+assert np.todays_game(board("in", 5, "2:10", "2:10 - OT"))[0][4] == "OT 2:10"
+assert np.todays_game(board("post", 4))[0] == ("post", 101, 99, "BOS", "FINAL")
+assert np.todays_game(board("post", 6))[0][4] == "F/OT"
+games = [pre, ("in", 101, 99, "BOS", "Q3 5:42"), ("in", 88, 120, "UTAH", "OT2 45.3"),
+         ("post", 131, 128, "SA", "F/OT"), ("post", 99, 101, "WSH", "FINAL")]
+for game in games:
+    plain, with_it = np.clock_picture(thumbs, nine), np.clock_picture(thumbs, nine, None, game)
+    differ = ImageChops.difference(plain, with_it).getbbox()
+    assert differ and differ[2] <= S // 2 and differ[3] <= S // 2, (game, differ)
+    assert all(new == (255, 255, 255) for old, new in zip(plain.getdata(), with_it.getdata())
+               if old == (255, 255, 255)), game
+    with_it = np.clock_picture(thumbs, ten, None, game)
+    lit = [any(max(with_it.getpixel((x, y))) > 100 for x in range(S)) for y in range(S)]
+    assert lit[30] and not any(lit[25:29]) and not any(lit[36:39]), (game, lit[25:39])
+    across = [x for x in range(S) if any(max(with_it.getpixel((x, y))) > 100 for y in range(29, 36))]
+    assert across[0] >= 1 and across[-1] <= S - 2 and abs((across[0] + across[-1]) / 2 - S / 2) <= 2, (game, across)
+# A game takes the spot when both are given.
+assert np.clock_picture(thumbs, nine, (72, "sun"), games[1]).tobytes() == np.clock_picture(thumbs, nine, None, games[1]).tobytes()
+
 print("picture checks passed")
 
 if sys.argv[1:] == ["preview"]:
