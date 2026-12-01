@@ -1,0 +1,9 @@
+config.json
+settings.json
+__pycache__/
+preview.png
+history.png
+.DS_Store
+pi.conf
+CLAUDE.md
+private-history.bundle

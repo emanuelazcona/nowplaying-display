@@ -1,0 +1,14 @@
+[Unit]
+Description=Spotify now-playing LED matrix
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=root
+WorkingDirectory=/home/YOUR_USER/nowplaying
+ExecStart=/home/YOUR_USER/env/bin/python3 /home/YOUR_USER/nowplaying/nowplaying.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

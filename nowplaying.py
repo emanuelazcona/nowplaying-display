@@ -1,0 +1,1234 @@
+#!/usr/bin/env python3
+"""Show the cover art of whatever is playing on Spotify on a 64x64 RGB matrix.
+
+Hardware: Raspberry Pi Zero WH + Adafruit Triple LED Matrix Bonnet (Port 1)
++ Adafruit 64x64 panel. Run with sudo, using the Python inside the "env"
+folder where the matrix driver was installed:
+
+    sudo ~/env/bin/python3 nowplaying.py
+
+Requires config.json next to this file (create it with spotify_auth.py).
+
+Two looks, switched with "spinning_disc" in settings.json:
+  0 = the square cover, still.
+  1 = the cover as a round disc that spins while music plays, coasts to a
+      stop when you pause, and spins back up when you resume.
+
+Extras, each with its own switch in settings.json: a progress line that fills
+as the track plays, and when idle a clock over the recently shown covers, with
+the weather outside.
+"""
+
+import functools
+import io
+import json
+import math
+import os
+import random
+import signal
+import sys
+import threading
+import time
+
+import requests
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
+from rgbmatrix import RGBMatrix, RGBMatrixOptions
+
+# ----- Settings -------------------------------------------------------------
+# Every adjustable value lives in settings.json, next to this file. The program
+# creates that file the first time it runs. Edit it while the program is
+# running (nano ~/nowplaying/settings.json) and changes apply within a second
+# or two. The values below are only the starting defaults.
+DEFAULT_SETTINGS = {
+    # Picture: applied instantly.
+    "brightness": 40,
+    "saturation": 115,
+    "contrast": 100,
+    "midtones": 100,
+    "sharpness": 100,
+    # Spinning disc: applied instantly.
+    "spinning_disc": 0,
+    "spin_rpm": 10,
+    "spin_fps": 15,
+    "spin_start_seconds": 2,
+    "spin_stop_seconds": 4,
+    # Extras: applied instantly.
+    "progress_line": 1,
+    "progress_dog": 1,
+    "progress_rainbow": 0,
+    "idle_clock": 1,
+    "idle_dog": 1,
+    "idle_weather": 1,
+    # Timing: applied instantly.
+    "poll_seconds": 5,
+    "idle_blank_seconds": 300,
+    # Panel driver: the program restarts itself (a few seconds of dark panel).
+    "pwm_bits": 8,
+    "refresh_limit_hz": 65,
+    "pwm_dither_bits": 0,
+    "gpio_slowdown": 0,
+    "show_refresh_rate": 0,
+}
+LIMITS = {
+    "brightness": (1, 100),
+    "saturation": (0, 300),
+    "contrast": (0, 300),
+    "midtones": (25, 400),
+    "sharpness": (0, 400),
+    "spinning_disc": (0, 1),
+    "spin_rpm": (1, 45),
+    "spin_fps": (2, 30),
+    "spin_start_seconds": (0, 20),
+    "spin_stop_seconds": (0, 30),
+    "progress_line": (0, 1),
+    "progress_dog": (0, 1),
+    "progress_rainbow": (0, 1),
+    "idle_clock": (0, 1),
+    "idle_dog": (0, 1),
+    "idle_weather": (0, 1),
+    "poll_seconds": (1, 60),
+    "idle_blank_seconds": (10, 86400),
+    "pwm_bits": (1, 11),
+    "refresh_limit_hz": (0, 1000),
+    "pwm_dither_bits": (0, 2),
+    "gpio_slowdown": (0, 4),
+    "show_refresh_rate": (0, 1),
+}
+GUIDE = {
+    "brightness": "1 to 100. Overall light output.",
+    "saturation": "0 to 300. 100 = unchanged, higher = more vivid colors.",
+    "contrast": "0 to 300. 100 = unchanged, higher = darker darks and brighter brights.",
+    "midtones": "25 to 400. 100 = unchanged, higher lifts dark covers.",
+    "sharpness": "0 to 400. 100 = unchanged, higher = crisper edges.",
+    "spinning_disc": "0 = still square cover, 1 = round disc that spins while playing.",
+    "spin_rpm": "1 to 45. Turns per minute at full speed. A real record is 33.",
+    "spin_fps": "2 to 30. Animation frames per second. Lower is easier on the Pi.",
+    "spin_start_seconds": "0 to 20. How long the disc takes to reach full speed.",
+    "spin_stop_seconds": "0 to 30. How long the disc coasts before it stops on pause.",
+    "progress_line": "0 = off, 1 = a line that fills as the track plays.",
+    "progress_dog": "0 = off, 1 = a golden dachshund leads the progress line.",
+    "progress_rainbow": "0 = white progress line, 1 = rainbow.",
+    "idle_clock": "0 = dark panel when idle, 1 = clock over the recently shown covers.",
+    "idle_dog": "0 = off, 1 = the dachshund digs out of an edge of the idle clock, trots along it and digs back in.",
+    "idle_weather": "0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock.",
+    "poll_seconds": "1 to 60. How often to ask Spotify what is playing.",
+    "idle_blank_seconds": "10 and up. Idle (clock or dark panel) after this long with nothing playing.",
+    "pwm_bits": "1 to 11. Color depth. Higher = smoother shading, slower redraw. RESTARTS.",
+    "refresh_limit_hz": "0 = no lock. Fixed redraws per second for steady brightness. RESTARTS.",
+    "pwm_dither_bits": "0, 1 or 2. Draws faint shades less often to gain speed. RESTARTS.",
+    "gpio_slowdown": "0 to 4. 0 suits a Pi Zero. Raise if the image is scrambled. RESTARTS.",
+    "show_refresh_rate": "0 = off, 1 = print the live redraw rate (Hz). RESTARTS.",
+    "RESTARTS": "The program restarts itself to apply these. The panel goes dark for a few seconds.",
+}
+RESTART_KEYS = {
+    "pwm_bits", "refresh_limit_hz", "pwm_dither_bits", "gpio_slowdown", "show_refresh_rate",
+}
+# ----------------------------------------------------------------------------
+
+SIZE = 64
+DISC_SOURCE = 128        # The disc is rotated at this size, then shrunk, for smooth edges.
+DISC_STEP = 2            # Degrees between stored disc positions (180 per turn).
+HERE = os.path.dirname(os.path.abspath(__file__))
+BAR = 2                  # Height of the progress bar under the still cover, in pixels.
+RING_WIDTH = 1.5         # Width of the progress ring around the disc, in pixels.
+RING_GAP = 1.5           # Dark gap between the disc and its ring.
+GRID = 4                 # The idle clock sits on GRID x GRID recent covers.
+TILE = SIZE // GRID
+CLOCK_DIM = 0.3          # Brightness of the covers behind the clock, so the digits stand out.
+CONFIG_PATH = os.path.join(HERE, "config.json")
+HISTORY_PATH = os.path.join(HERE, "history.png")
+SETTINGS_PATH = os.path.join(HERE, "settings.json")
+# The weather needs no account. The place is guessed from the internet address,
+# so it is the right town or one nearby, not the exact house.
+PLACE_URL = "https://ipinfo.io/json"
+WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+WEATHER_SECONDS = 600    # How often to look the weather up while idle.
+WEATHER_STALE = 7200     # Weather older than this is not shown.
+TOKEN_URL = "https://accounts.spotify.com/api/token"
+NOW_PLAYING_URL = (
+    "https://api.spotify.com/v1/me/player/currently-playing?additional_types=episode"
+)
+
+
+class LoginRejected(Exception):
+    """Spotify refused the saved login."""
+
+
+def log(message):
+    print(time.strftime("%H:%M:%S"), message, flush=True)
+
+
+def load_config():
+    try:
+        with open(CONFIG_PATH) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        sys.exit("config.json not found. Run: python3 spotify_auth.py")
+
+
+def save_config(config):
+    with open(CONFIG_PATH, "w") as f:
+        json.dump(config, f, indent=2)
+
+
+class Settings:
+    """All settings, kept in settings.json and re-read when the file changes."""
+
+    def __init__(self):
+        self.values = dict(DEFAULT_SETTINGS)
+        self.mtime = None
+        loaded = self._read()
+        if loaded is None:
+            self._write()                 # No file yet, or unreadable: start fresh.
+        else:
+            self.values = self._clean(loaded)
+            if any(key not in loaded for key in DEFAULT_SETTINGS) or loaded.get("_guide") != GUIDE:
+                self._write()             # Older file: add the newer settings to it.
+        self._remember_mtime()
+
+    def _read(self):
+        try:
+            with open(SETTINGS_PATH) as f:
+                loaded = json.load(f)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as err:
+            log(f"settings.json has a typo, keeping the previous values: {err}")
+            return None
+        return loaded if isinstance(loaded, dict) else None
+
+    def _clean(self, loaded):
+        values = dict(self.values)
+        for key, (low, high) in LIMITS.items():
+            if key not in loaded:
+                continue
+            try:
+                values[key] = int(min(high, max(low, round(float(loaded[key])))))
+            except (TypeError, ValueError):
+                log(f"settings.json: {key} must be a number, keeping {values[key]}")
+        return values
+
+    def _write(self):
+        try:
+            content = dict(self.values)
+            content["_guide"] = GUIDE
+            with open(SETTINGS_PATH, "w") as f:
+                json.dump(content, f, indent=2)
+                f.write("\n")
+            # The program runs as root. Hand the file to the folder's owner
+            # so it can be edited without sudo.
+            owner = os.stat(HERE)
+            os.chown(SETTINGS_PATH, owner.st_uid, owner.st_gid)
+        except OSError as err:
+            log(f"Could not write settings.json, using values in memory: {err}")
+
+    def _remember_mtime(self):
+        try:
+            self.mtime = os.stat(SETTINGS_PATH).st_mtime
+        except OSError:
+            self.mtime = None
+
+    def changed(self):
+        """Reload if the file changed. Returns the set of settings that differ."""
+        try:
+            mtime = os.stat(SETTINGS_PATH).st_mtime
+        except OSError:
+            return set()
+        if mtime == self.mtime:
+            return set()
+        self.mtime = mtime
+        loaded = self._read()
+        if loaded is None:
+            return set()
+        values = self._clean(loaded)
+        differ = {key for key in values if values[key] != self.values[key]}
+        self.values = values
+        return differ
+
+
+# ----- Picture --------------------------------------------------------------
+
+def style(image, values, size=SIZE):
+    """Scale a cover to a square of the given size and apply the picture settings."""
+    image = image.resize((size, size), Image.LANCZOS)
+    if values["sharpness"] != 100:
+        image = ImageEnhance.Sharpness(image).enhance(values["sharpness"] / 100)
+    if values["contrast"] != 100:
+        image = ImageEnhance.Contrast(image).enhance(values["contrast"] / 100)
+    if values["saturation"] != 100:
+        image = ImageEnhance.Color(image).enhance(values["saturation"] / 100)
+    if values["midtones"] != 100:
+        power = 100 / values["midtones"]
+        table = [round(255 * (i / 255) ** power) for i in range(256)]
+        image = image.point(table * 3)
+    return image
+
+
+def make_disc_mask(inset=0.0):
+    """White where the disc shows, black outside it and at the center hole.
+    inset shrinks the disc by that many panel pixels, to make room for the ring."""
+    big = SIZE * 4
+    mask = Image.new("L", (big, big), 0)
+    draw = ImageDraw.Draw(mask)
+    edge = inset * 4
+    draw.ellipse((edge, edge, big - 1 - edge, big - 1 - edge), fill=255)
+    hole = big * 0.035                       # About 2 pixels wide on the panel.
+    middle = (big - 1) / 2
+    draw.ellipse((middle - hole, middle - hole, middle + hole, middle + hole), fill=0)
+    return mask.resize((SIZE, SIZE), Image.LANCZOS)
+
+
+def make_ring():
+    """White on a thin band at the very edge of the panel's circle."""
+    big = SIZE * 4
+    mask = Image.new("L", (big, big), 0)
+    draw = ImageDraw.Draw(mask)
+    draw.ellipse((0, 0, big - 1, big - 1), fill=255)
+    edge = RING_WIDTH * 4
+    draw.ellipse((edge, edge, big - 1 - edge, big - 1 - edge), fill=0)
+    return mask.resize((SIZE, SIZE), Image.LANCZOS)
+
+
+def make_angles():
+    """Each pixel's place around the clock face: 0 at 12 o'clock, 255 just before it."""
+    middle = (SIZE - 1) / 2
+    return Image.frombytes("L", (SIZE, SIZE), bytes(
+        int(math.atan2(x - middle, middle - y) % math.tau / math.tau * 256)
+        for y in range(SIZE) for x in range(SIZE)
+    ))
+
+
+DISC_MASK = make_disc_mask()
+DISC_MASK_RINGED = make_disc_mask(RING_WIDTH + RING_GAP)
+RING = make_ring()
+ANGLES = make_angles()
+BLACK = Image.new("RGB", (SIZE, SIZE))
+WHITE = Image.new("RGB", (SIZE, SIZE), (255, 255, 255))
+FULL = Image.new("L", (SIZE, SIZE), 255)
+# The rainbow, once running round the clock face for the ring and once running
+# left to right for the bar.
+RAINBOW_ROUND = Image.merge("HSV", (ANGLES, FULL, FULL)).convert("RGB")
+RAINBOW_ACROSS = Image.merge("HSV", (
+    Image.frombytes("L", (SIZE, 1), bytes(x * 256 // SIZE for x in range(SIZE))).resize((SIZE, SIZE)),
+    FULL, FULL)).convert("RGB")
+
+
+@functools.lru_cache(maxsize=2)
+def ring_mask(lit):
+    """The ring, bright for the first lit/256 of the way round and faint after."""
+    return ImageChops.multiply(RING, ANGLES.point([255] * lit + [40] * (256 - lit)))
+
+
+# The dachshund, facing right: a cream long-haired miniature with feathered
+# ears and a plumed tail. C cream coat, E golden ear, W pale fluff on the tail,
+# chest, belly and paws, R collar, K eye, N nose, . nothing.
+DOG_ROWS = [
+    ".WC.........CCC..",
+    "WCC........ECKCC.",
+    ".CC........EECCCN",
+    "..CCCCCCCCREECCC.",
+    "..CCCCCCCCREEWW..",
+    "..CCCCCCCCCEWWW..",
+    "..WCWWWWWWCWW....",
+    "..CC.....CC......",
+]
+# The paws, in the two steps of its trot: stretched out, then gathered in.
+DOG_PAWS = [
+    ".WW.......WW.....",
+    "...WW...WW.......",
+]
+DOG_PACE = 5             # Steps of the trot per second.
+DOG_COLORS = {
+    "C": (245, 205, 130), "E": (205, 140, 60), "W": (255, 238, 200),
+    "R": (170, 25, 40), "K": (0, 0, 0), "N": (45, 20, 10),
+}
+
+
+def pixels(rows, colors):
+    """A small see-through picture from rows of letters, one letter per pixel."""
+    picture = Image.new("RGBA", (len(rows[0]), len(rows)), (0, 0, 0, 0))
+    for y, row in enumerate(rows):
+        for x, char in enumerate(row):
+            if char != ".":
+                picture.putpixel((x, y), colors[char] + (255,))
+    return picture
+
+
+def outlined(picture):
+    """The picture with a dark outline one pixel wide, so it shows up on anything."""
+    roomy = Image.new("RGBA", (picture.width + 2, picture.height + 2), (0, 0, 0, 0))
+    roomy.paste(picture, (1, 1))
+    edged = Image.new("RGBA", roomy.size, (0, 0, 0, 0))
+    edged.putalpha(roomy.getchannel("A").filter(ImageFilter.MaxFilter(3)))
+    edged.alpha_composite(roomy)
+    return edged
+
+
+def make_dog(paws):
+    return outlined(pixels(DOG_ROWS + [paws], DOG_COLORS))
+
+
+DOGS = [make_dog(paws) for paws in DOG_PAWS]         # One picture per step of the trot.
+DOG = DOGS[0]
+DOG_ORBIT = (SIZE - DOG.height) / 2      # How far from the middle the dog's body is.
+# Half the dog's length, counted in the 256 steps of the ring.
+DOG_LEAD = round(DOG.width / 2 / DOG_ORBIT / math.tau * 256)
+
+
+DOGS_LEFT = [dog.transpose(Image.FLIP_LEFT_RIGHT) for dog in DOGS]
+DIG_SECONDS = 2.2        # How long the dog takes to dig its way out of an edge, or back in.
+TROT_SPEED = 6           # Pixels per second it trots along an edge of the idle clock.
+EDGE_TURNS = [None, Image.ROTATE_90, Image.ROTATE_180, Image.ROTATE_270]
+DIRT = [(150, 95, 45), (195, 135, 70), (110, 70, 35)]
+# The dog facing right, by (step of its trot, tilt): tilt 1 is nose up, the way
+# it climbs out of a hole, and -1 is nose down, the way it digs and dives in.
+TILTED = {(step, tilt): DOGS[step].rotate(30 * tilt, resample=Image.NEAREST, expand=True)
+          for step in (0, 1) for tilt in (-1, 0, 1)}
+TILTED = {key: dog.crop(dog.getbbox()) for key, dog in TILTED.items()}    # No empty margins.
+TILTED_LEFT = {key: dog.transpose(Image.FLIP_LEFT_RIGHT) for key, dog in TILTED.items()}
+
+
+def random_act():
+    """The dog's next visit to the idle clock: (edge, facing left, start, distance).
+    It digs out of that edge at start, trots distance pixels along it, and
+    digs back in. start is where its middle is. Edges are 0 bottom, 1 right,
+    2 top, 3 left."""
+    low, high = DOG.width // 2 + 1, SIZE - DOG.width // 2 - 1
+    start = random.randint(low, high)
+    left = random.random() < 0.5
+    if (start - low if left else high - start) < 12:    # Too near the corner: turn round.
+        left = not left
+    return random.randrange(4), left, start, random.randint(12, start - low if left else high - start)
+
+
+def idle_pose(act, age):
+    """What the dog is doing this many seconds into its visit. None when the
+    visit is over. Otherwise (edge, facing left, step, tilt, x, sunk, hole,
+    mound, dirt, burst): x is its middle, sunk how far of the way into the
+    ground it is (0 to 1), hole where the digging is, mound the height of the
+    dirt pile, dirt a counter that moves the flying dirt (-1 for none) and
+    burst whether dirt flies both ways."""
+    edge, left, start, distance = act
+    trot = distance / TROT_SPEED
+    ahead = -1 if left else 1
+    step = int(age * DOG_PACE) % 2
+    if age < DIG_SECONDS:
+        # Out: dirt bursts up and piles, the dog climbs out nose first, then
+        # stands level and shakes itself off.
+        part = age / DIG_SECONDS
+        sunk = 1 - min(1.0, max(0.0, (part - 0.25) / 0.45))
+        shake = int(age * 12) % 2 if 0.7 <= part < 0.95 else 0
+        return (edge, left, step, 1 if part < 0.7 else 0, start - ahead * round(sunk * 5) + shake,
+                sunk, start, round(3 * min(1.0, part / 0.25, (1 - part) / 0.3)),
+                int(age * 12) if part < 0.6 else -1, True)
+    if age < DIG_SECONDS + trot:
+        x = start + ahead * round((age - DIG_SECONDS) * TROT_SPEED)
+        return edge, left, step, 0, x, 0.0, x, 0, -1, False
+    if age < 2 * DIG_SECONDS + trot:
+        # In: head down and paws going, dirt kicked out behind into a pile,
+        # then it dives forward and down, nose first.
+        part = (age - DIG_SECONDS - trot) / DIG_SECONDS
+        end = start + ahead * distance
+        sunk = min(1.0, max(0.0, (part - 0.45) / 0.5))
+        return (edge, left, int(age * DOG_PACE * 2) % 2, -1, end + ahead * round(sunk * 5),
+                sunk, end + ahead * 5, round(3 * min(1.0, part / 0.3, (1 - part) / 0.1)),
+                int(age * 12) if part < 0.8 else -1, False)
+    return None
+
+
+@functools.lru_cache(maxsize=2)
+def dog_sheet(pose):
+    """A see-through sheet the size of the panel with the dog in that pose,
+    its dirt pile and the dirt in the air."""
+    edge, left, step, tilt, x, sunk, hole, mound, dirt, burst = pose
+    dog = (TILTED_LEFT if left else TILTED)[step, tilt]
+    sheet = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    if sunk < 1:
+        sheet.paste(dog, (x - dog.width // 2, SIZE - dog.height + round(sunk * dog.height)))
+    draw = ImageDraw.Draw(sheet)
+    for row in range(mound):                # The pile hides where the dog meets the ground.
+        draw.line((hole - 4 + row, SIZE - 1 - row, hole + 4 - row, SIZE - 1 - row),
+                  fill=DIRT[row == mound - 1])
+    if dirt >= 0:
+        behind = 1 if left else -1
+        for i in range(6):                  # Six bits of dirt, each on its own little arc.
+            flight = (dirt / 6 + i / 6) % 1
+            way = behind if not burst or i % 2 else -behind
+            far = (5 + 2 * (i % 3)) * flight
+            up = (9 + 3 * (i % 2)) * (flight - flight * flight)
+            at = (round(hole + way * (2 + far)), round(SIZE - 2 - up))
+            if 0 <= at[0] < SIZE:
+                sheet.putpixel(at, DIRT[i % 3] + (255,))
+    # Drawn on the bottom edge, then turned so its paws are on the right edge.
+    return sheet.transpose(EDGE_TURNS[edge]) if edge else sheet
+
+
+@functools.lru_cache(maxsize=128)
+def curved_dog_quarter(place, step):
+    """The dog bent to the curve of the ring, paws on the ring and nose leading
+    clockwise, as a see-through sheet the size of the panel. place is where its
+    middle is, in 256ths of a turn from 12 o'clock, and only the first quarter
+    turn (under 64) is made here. Slow, so each one is made once and kept."""
+    sheet = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    turn = place / 256 * math.tau
+    middle = (SIZE - 1) / 2
+    dog = DOGS[step].load()
+    near_x = round(middle + DOG_ORBIT * math.sin(turn))
+    near_y = round(middle - DOG_ORBIT * math.cos(turn))
+    for y in range(max(0, near_y - 14), min(SIZE, near_y + 15)):
+        for x in range(max(0, near_x - 14), min(SIZE, near_x + 15)):
+            # Where this panel pixel falls on the flat dog: its row by distance
+            # from the rim, its column by distance round the ring.
+            out = math.hypot(x - middle, y - middle)
+            if out > SIZE / 2:
+                continue
+            row = DOG.height - 1 - int(SIZE / 2 - out)
+            ahead = (math.atan2(x - middle, middle - y) - turn + math.pi) % math.tau - math.pi
+            column = math.floor(DOG.width / 2 + ahead * DOG_ORBIT)
+            if 0 <= row < DOG.height and 0 <= column < DOG.width and dog[column, row][3]:
+                sheet.putpixel((x, y), dog[column, row])
+    return sheet
+
+
+@functools.lru_cache(maxsize=4)
+def curved_dog(place, step):
+    """The bent dog for any point on the ring: a quarter-turn one, turned."""
+    sheet = curved_dog_quarter(place % 64, step)
+    for _ in range(place // 64 % 4):
+        sheet = sheet.transpose(Image.ROTATE_270)      # A quarter turn clockwise.
+    return sheet
+
+
+def with_ring(picture, lit, dog=None, rainbow=False):
+    """The disc picture with its progress ring, lit/256 of the way round.
+    dog is None for no dog, or the step of its trot (0 or 1). With the dog, it
+    runs ahead and the bright part trails from its tail, so the track is over
+    when its nose gets back to 12 o'clock."""
+    color = RAINBOW_ROUND if rainbow else WHITE
+    if dog is None:
+        return Image.composite(color, picture, ring_mask(lit))
+    place = DOG_LEAD + lit * (256 - 2 * DOG_LEAD) // 256
+    picture = Image.composite(color, picture, ring_mask(place - DOG_LEAD + 1))
+    sheet = curved_dog(place, dog)
+    picture.paste(sheet, (0, 0), sheet)
+    return picture
+
+
+def with_bar(picture, lit, dog=None, rainbow=False):
+    """A copy of the picture with a progress bar, lit pixels long. dog is None
+    for no dog, or the step of its trot (0 or 1). Without the dog the bar runs
+    along the bottom. With it, the dog walks the whole width along the bottom
+    and the bar streams out behind it at the height of its body, so the trail
+    visibly comes from the dog."""
+    picture = picture.copy()
+    draw = ImageDraw.Draw(picture)
+    color = RAINBOW_ACROSS if rainbow else WHITE
+
+    def fill(box):
+        picture.paste(color.crop(box), box)
+
+    if dog is None:
+        # One extra dark row keeps the bar apart from a pale cover.
+        draw.rectangle((0, SIZE - BAR - 1, SIZE - 1, SIZE - 1), fill=(0, 0, 0))
+        if lit:
+            fill((0, SIZE - BAR, lit, SIZE))
+        return picture
+    walked = lit * (SIZE - DOG.width) // SIZE
+    top = SIZE - DOG.height + 5             # The middle of the dog's body.
+    if walked:
+        # Dark edges above and below, like the dog's outline. The end tucks in
+        # behind the dog, which is drawn over it.
+        draw.rectangle((0, top - 1, walked + 2, top + BAR), fill=(0, 0, 0))
+        fill((0, top, walked + 3, top + BAR))
+    picture.paste(DOGS[dog], (walked, SIZE - DOG.height), DOGS[dog])
+    return picture
+
+
+# Which bars of a seven-bar digit are lit: top, upper left, upper right,
+# middle, lower left, lower right, bottom.
+DIGITS = {
+    "0": "1110111", "1": "0010010", "2": "1011101", "3": "1011011", "4": "0111010",
+    "5": "1101011", "6": "1101111", "7": "1010010", "8": "1111111", "9": "1111011",
+    "-": "0001000", "°": "1111000",
+}
+DIGIT_W, DIGIT_H, DIGIT_BAR = 18, 26, 4
+
+
+def draw_digit(draw, char, x, y, grow, fill, w=DIGIT_W, h=DIGIT_H, t=DIGIT_BAR):
+    """One digit with its top left corner at x, y: w wide, h high, with bars t
+    thick. grow fattens every bar, which is how the dark outline is made."""
+    half = (h - t) // 2
+    bars = [
+        (x, y, x + w - 1, y + t - 1),
+        (x, y, x + t - 1, y + half + t - 1),
+        (x + w - t, y, x + w - 1, y + half + t - 1),
+        (x, y + half, x + w - 1, y + half + t - 1),
+        (x, y + half, x + t - 1, y + h - 1),
+        (x + w - t, y + half, x + w - 1, y + h - 1),
+        (x, y + h - t, x + w - 1, y + h - 1),
+    ]
+    for (left, top, right, bottom), lit in zip(bars, DIGITS.get(char, "0000000")):
+        if lit == "1":
+            draw.rectangle((left - grow, top - grow, right + grow, bottom + grow), fill=fill)
+
+
+# Weather pictures. Y sun and lightning, M moon, W cloud, G cloud shadow,
+# B rain, S snow, F fog.
+SKY_COLORS = {
+    "Y": (255, 205, 40), "M": (235, 235, 190), "W": (235, 238, 245), "G": (165, 172, 190),
+    "B": (70, 150, 255), "S": (200, 230, 255), "F": (175, 180, 190),
+}
+SKY_PARTS = {
+    "sun": [
+        ".....Y.....",
+        ".Y...Y...Y.",
+        "..Y.....Y..",
+        "....YYY....",
+        "...YYYYY...",
+        "YY.YYYYY.YY",
+        "...YYYYY...",
+        "....YYY....",
+        "..Y.....Y..",
+        ".Y...Y...Y.",
+        ".....Y.....",
+    ],
+    "moon": [
+        "...MMMM..",
+        ".MMMM....",
+        ".MMM.....",
+        "MMMM.....",
+        "MMMM.....",
+        "MMMMM....",
+        "MMMMM...M",
+        ".MMMMMMMM",
+        ".MMMMMMM.",
+        "...MMMM..",
+    ],
+    "cloud": [
+        "....WWWW......",
+        "...WWWWWW.WW..",
+        "..WWWWWWWWWWW.",
+        ".WWWWWWWWWWWWW",
+        "WWWWWWWWWWWWWW",
+        "WWWWWWWWWWWWWW",
+        ".GGGGGGGGGGGG.",
+    ],
+    "rain": [
+        "...B...B...B..",
+        "..B...B...B...",
+        ".B...B...B....",
+    ],
+    "snow": [
+        "..S...S...S...",
+        "..............",
+        "....S...S...S.",
+    ],
+    "bolt": [
+        ".....YY.......",
+        "....YY........",
+        "...YYYY.......",
+        ".....YY.......",
+        "....Y.........",
+    ],
+    "fog": [
+        "..FFFFFFFFFF..",
+        "..............",
+        "FFFFFFFFFF....",
+        "..............",
+        "...FFFFFFFFFFF",
+        "..............",
+        ".FFFFFFFFFF...",
+    ],
+}
+# Each kind of weather as the parts it is built from and where they go.
+SKY_BUILD = {
+    "sun": [("sun", 2, 1)],
+    "moon": [("moon", 3, 2)],
+    "partly": [("sun", 0, 0), ("cloud", 2, 6)],
+    "cloud": [("cloud", 1, 3)],
+    "rain": [("cloud", 1, 1), ("rain", 1, 9)],
+    "snow": [("cloud", 1, 1), ("snow", 1, 9)],
+    "thunder": [("cloud", 1, 1), ("bolt", 1, 8)],
+    "fog": [("fog", 1, 3)],
+}
+# The same kinds drawn tiny, for when the clock needs all four corners.
+SKY_SMALL = {
+    "sun": ["Y.Y.Y", ".YYY.", "YYYYY", ".YYY.", "Y.Y.Y"],
+    "moon": [".MMM.", "MM...", "MM...", "MM...", ".MMM."],
+    "partly": ["YY...", "YWW..", ".WWW.", "WWWWW", "WWWWW"],
+    "cloud": [".....", ".WW..", "WWWW.", "WWWWW", "WWWWW"],
+    "rain": [".WWW.", "WWWWW", "WWWWW", "B.B.B", ".B.B."],
+    "snow": [".WWW.", "WWWWW", "WWWWW", "S...S", "..S.."],
+    "thunder": [".WWW.", "WWWWW", "WWYWW", ".YY..", ".Y..."],
+    "fog": ["FFFF.", ".....", ".FFFF", ".....", "FFFF."],
+}
+
+
+def make_sky(kind):
+    """The big weather picture for one kind of weather, outlined."""
+    sheet = Image.new("RGBA", (16, 14), (0, 0, 0, 0))
+    for part, x, y in SKY_BUILD[kind]:
+        sheet.alpha_composite(pixels(SKY_PARTS[part], SKY_COLORS), (x, y))
+    return outlined(sheet.crop(sheet.getbbox()))
+
+
+SKIES = {kind: make_sky(kind) for kind in SKY_BUILD}
+SKIES_SMALL = {kind: outlined(pixels(rows, SKY_COLORS)) for kind, rows in SKY_SMALL.items()}
+
+
+def weather_kind(code, is_day):
+    """Which picture fits a weather code (the WMO numbers weather services use)."""
+    if code <= 1:
+        return "sun" if is_day else "moon"
+    if code == 2:
+        return "partly" if is_day else "cloud"
+    if code == 3:
+        return "cloud"
+    if code in (45, 48):
+        return "fog"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "snow"
+    if code >= 95:
+        return "thunder"
+    return "rain"                 # Drizzle, rain, freezing rain and showers.
+
+
+def draw_degrees(draw, degrees, x, y, w, h, t, gap, grow, fill):
+    """A temperature like 72° in small digits, starting at x, y."""
+    for char in str(degrees):
+        draw_digit(draw, char, x, y, grow, fill, w, h, t)
+        x += w + gap
+    draw_digit(draw, "°", x, y, grow, fill, min(w, 4), min(h, 7), 1)
+
+
+def draw_weather(picture, weather, small):
+    """Put the weather on the idle clock: (degrees, kind). Normally it fills the
+    top left quarter. small is for 10, 11 and 12 o'clock, when the hour needs
+    that quarter: then it is a little dark tag in the very middle."""
+    degrees, kind = weather
+    draw = ImageDraw.Draw(picture)
+    count = len(str(degrees))
+    half = SIZE // 2
+    if small:
+        # As small as it can be read: a 5 pixel picture and bare digits, no
+        # degree sign, in the gap between the four big digits.
+        wide = 5 + 1 + count * 4 - 1
+        left, top = (SIZE - wide) // 2, half - 2
+        # No box behind it: just a thin dark outline hugging each shape.
+        picture.paste(SKIES_SMALL[kind], (left - 1, top - 1), SKIES_SMALL[kind])
+        for grow, fill in ((1, (0, 0, 0)), (0, (255, 255, 255))):
+            for i, char in enumerate(str(degrees)):
+                draw_digit(draw, char, left + 6 + i * 4, top, grow, fill, 3, 5, 1)
+        return
+    sky = SKIES[kind]
+    picture.paste(sky, ((half - sky.width) // 2, 1 + (16 - sky.height) // 2), sky)
+    left = (half - (count * 8 + 4)) // 2
+    for grow, fill in ((1, (0, 0, 0)), (0, (255, 255, 255))):
+        draw_degrees(draw, degrees, left, 20, 6, 10, 2, 2, grow, fill)
+
+
+def clock_picture(history, now, weather=None):
+    """The time as big digits, hours over minutes, on the recent covers, with
+    the weather if it is known."""
+    picture = Image.new("RGB", (SIZE, SIZE))
+    if history:
+        for i in range(GRID * GRID):      # Fewer covers than tiles: repeat them.
+            picture.paste(history[i % len(history)], (i % GRID * TILE, i // GRID * TILE))
+        picture = ImageEnhance.Brightness(picture).enhance(CLOCK_DIM)
+    # At 10, 11 and 12 o'clock the weather goes in the middle, so the digits
+    # make room for it.
+    small = bool(weather) and (now.tm_hour % 12 or 12) >= 10
+    draw_time(ImageDraw.Draw(picture), now.tm_hour, now.tm_min, roomy=small)
+    if weather:
+        draw_weather(picture, weather, small)
+    return picture
+
+
+def draw_time(draw, hour, minute, roomy=False):
+    """Four big outlined digits, one per quarter of the panel, hours on top.
+    roomy makes them a little shorter and pushes the two rows out to the top
+    and bottom edges, to leave clear space in the middle."""
+    text = f"{hour % 12 or 12:2d}{minute:02d}"                # 12-hour, like 9:05.
+    half = SIZE // 2
+    high = DIGIT_H - 2 if roomy else DIGIT_H
+    rows = (1, SIZE - 1 - high) if roomy else ((half - high) // 2 - 1, half + (half - high) // 2 + 1)
+    for grow, fill in ((1, (0, 0, 0)), (0, (255, 255, 255))):
+        for i, char in enumerate(text):
+            draw_digit(draw, char, i % 2 * half + (half - DIGIT_W) // 2, rows[i // 2],
+                       grow, fill, DIGIT_W, high)
+
+
+def load_history():
+    """The covers saved by save_history, newest first. Empty if there are none."""
+    try:
+        with Image.open(HISTORY_PATH) as strip:
+            strip = strip.convert("RGB")
+    except (OSError, ValueError):
+        return []
+    if strip.height != TILE:
+        return []
+    return [strip.crop((x, 0, x + TILE, TILE)) for x in range(0, strip.width, TILE)][:GRID * GRID]
+
+
+def save_history(history):
+    """Keep the small covers in one picture file, so a restart does not lose them."""
+    strip = Image.new("RGB", (TILE * len(history), TILE))
+    for i, thumb in enumerate(history):
+        strip.paste(thumb, (i * TILE, 0))
+    try:
+        strip.save(HISTORY_PATH)
+    except OSError as err:
+        log(f"Could not save the cover history: {err}")
+
+
+def disc_frame(source, degrees, mask=DISC_MASK):
+    """One picture of the disc turned clockwise by the given angle."""
+    # Cheap filters on purpose: this runs in the display loop on one slow core,
+    # and halving the size afterwards smooths the edges anyway.
+    turned = source.rotate(-degrees, resample=Image.BILINEAR)
+    small = turned.reduce(DISC_SOURCE // SIZE)
+    return Image.composite(small, BLACK, mask)
+
+
+def step_speed(speed, target, full, start_seconds, stop_seconds, dt):
+    """Move the spin speed toward its target: a gentle spin-up, a coasting stop."""
+    if speed < target:
+        if start_seconds <= 0:
+            return target
+        return min(target, speed + full / start_seconds * dt)
+    if speed > target:
+        if stop_seconds <= 0:
+            return target
+        return max(target, speed - full / stop_seconds * dt)
+    return speed
+
+
+# ----- Spotify --------------------------------------------------------------
+
+class Spotify:
+    def __init__(self, config):
+        self.config = config
+        self.access_token = None
+        self.expires_at = 0
+        self.session = requests.Session()
+
+    def _refresh(self):
+        response = self.session.post(
+            TOKEN_URL,
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": self.config["refresh_token"],
+            },
+            auth=(self.config["client_id"], self.config["client_secret"]),
+            timeout=10,
+        )
+        if response.status_code == 400:
+            raise LoginRejected("Spotify rejected the saved login. Run spotify_auth.py again.")
+        response.raise_for_status()
+        tokens = response.json()
+        self.access_token = tokens["access_token"]
+        self.expires_at = time.time() + tokens.get("expires_in", 3600) - 60
+        # Spotify sometimes rotates the refresh token. Keep the newest one.
+        new_refresh = tokens.get("refresh_token")
+        if new_refresh and new_refresh != self.config["refresh_token"]:
+            self.config["refresh_token"] = new_refresh
+            save_config(self.config)
+
+    def now_playing(self):
+        """Return (is_playing, art_url, label, progress). art_url is None if
+        nothing is on. progress is (seconds played, length in seconds) or None."""
+        if time.time() >= self.expires_at:
+            self._refresh()
+        response = self.session.get(
+            NOW_PLAYING_URL,
+            headers={"Authorization": "Bearer " + self.access_token},
+            timeout=10,
+        )
+        if response.status_code == 204:      # Nothing playing anywhere.
+            return False, None, None, None
+        if response.status_code == 401:      # Token expired early. Retry next loop.
+            log("Spotify asked for a fresh login token, retrying")
+            self.expires_at = 0
+            return False, None, None, None
+        if response.status_code == 429:      # Rate limited. Wait as told.
+            wait = int(response.headers.get("Retry-After", "10"))
+            log(f"Rate limited by Spotify, waiting {wait}s")
+            time.sleep(wait)
+            return False, None, None, None
+        response.raise_for_status()
+
+        data = response.json()
+        item = data.get("item") or {}
+        # Tracks keep art under item.album.images, podcast episodes under item.images.
+        images = (item.get("album") or {}).get("images") or item.get("images") or []
+        is_playing = bool(data.get("is_playing"))
+        progress = None
+        if item.get("duration_ms") and data.get("progress_ms") is not None:
+            progress = (data["progress_ms"] / 1000, item["duration_ms"] / 1000)
+        art_url = pick_image(images) if images else None
+        return is_playing, art_url, item.get("name"), progress
+
+    def fetch_art(self, url):
+        """Download a cover and return it unscaled; style() does the rest."""
+        response = self.session.get(url, timeout=15)
+        response.raise_for_status()
+        image = Image.open(io.BytesIO(response.content))
+        # Lets the JPEG decoder shrink while decoding, which is much less work.
+        image.draft("RGB", (DISC_SOURCE, DISC_SOURCE))
+        return image.convert("RGB")
+
+
+def pick_image(images):
+    """Prefer the smallest image that is at least 300px wide."""
+    big_enough = [i for i in images if (i.get("width") or 0) >= 300]
+    if big_enough:
+        return min(big_enough, key=lambda i: i["width"])["url"]
+    return images[0]["url"]
+
+
+class Weather:
+    """The weather outside, looked up now and then while the panel is idle."""
+
+    def __init__(self):
+        self.place = None       # (latitude, longitude), once known.
+        self.tried_at = None    # When the weather was last asked for.
+        self.found = None       # (degrees Fahrenheit, kind of weather).
+        self.found_at = 0.0
+
+    def now(self):
+        """(degrees, kind), or None if it is not known or is too old to trust."""
+        if self.found and time.monotonic() - self.found_at < WEATHER_STALE:
+            return self.found
+        return None
+
+    def refresh(self):
+        """Look the weather up if it has not been tried lately. A failure is
+        logged and tried again later; it never stops the program."""
+        if self.tried_at is not None and time.monotonic() - self.tried_at < WEATHER_SECONDS:
+            return
+        self.tried_at = time.monotonic()
+        try:
+            if self.place is None:
+                answer = requests.get(PLACE_URL, timeout=5)
+                answer.raise_for_status()
+                latitude, longitude = answer.json()["loc"].split(",")
+                self.place = (float(latitude), float(longitude))
+            answer = requests.get(WEATHER_URL, timeout=5, params={
+                "latitude": self.place[0], "longitude": self.place[1],
+                "current": "temperature_2m,weather_code,is_day",
+                "temperature_unit": "fahrenheit",
+            })
+            answer.raise_for_status()
+            current = answer.json()["current"]
+            found = (round(current["temperature_2m"]),
+                     weather_kind(current["weather_code"], current["is_day"]))
+        except (requests.RequestException, KeyError, ValueError, TypeError) as err:
+            log(f"Weather not available, will try again later: {err!r}")
+            return
+        if found != self.found:
+            log(f"Weather: {found[0]}F, {found[1]}")
+        self.found, self.found_at = found, time.monotonic()
+
+
+class Poller(threading.Thread):
+    """Asks Spotify what is playing, in the background, so the picture on the
+    panel never has to wait for the network."""
+
+    def __init__(self, spotify, settings):
+        super().__init__(daemon=True)
+        self.spotify = spotify
+        self.settings = settings
+        self.lock = threading.Lock()
+        self.is_playing = False
+        self.last_active = time.time()
+        self.art_url = None
+        self.cover = None       # The unscaled cover of the current item.
+        self.version = 0        # Goes up each time a new cover arrives.
+        self.fatal = None       # Set when the program cannot continue.
+        self.arrived = threading.Event()   # Wakes the display loop for a new cover.
+        self.progress = None    # (seconds played, length, when that was true), or None.
+        self.history = load_history()      # Small recent covers, newest first.
+        self.weather = Weather()
+
+    def fraction(self):
+        """How far through the current item playback is, 0 to 1. None if unknown."""
+        with self.lock:
+            if self.progress is None:
+                return None
+            played, length, at = self.progress
+            if self.is_playing:
+                played += time.monotonic() - at
+        return min(1.0, max(0.0, played / length))
+
+    def snapshot(self):
+        with self.lock:
+            return self.is_playing, self.last_active, self.cover, self.version
+
+    def forget(self):
+        """Drop the current cover so it is fetched again when playback resumes."""
+        with self.lock:
+            self.art_url = None
+            self.cover = None
+
+    def run(self):
+        last_state = None
+        while True:
+            remaining = None
+            try:
+                started = time.monotonic()
+                is_playing, art_url, label, progress = self.spotify.now_playing()
+                answered = time.monotonic()
+                if is_playing and progress:
+                    remaining = max(0.0, progress[1] - progress[0])
+
+                if is_playing:
+                    state = "playing" + ("" if art_url else " (this item has no cover art)")
+                elif label:
+                    state = "paused"
+                else:
+                    state = "nothing playing on this account"
+                if state != last_state:
+                    log("Spotify says: " + state)
+                    last_state = state
+
+                # A new cover is only picked up while playing. When paused,
+                # the last cover stays up until the idle timeout.
+                cover = None
+                if is_playing and art_url and art_url != self.art_url:
+                    cover = self.spotify.fetch_art(art_url)
+
+                with self.lock:
+                    self.is_playing = is_playing
+                    self.progress = progress and progress + (answered,)
+                    if is_playing:
+                        self.last_active = time.time()
+                    if cover is not None:
+                        self.art_url = art_url
+                        self.cover = cover
+                        self.version += 1
+                if cover is not None:
+                    self.arrived.set()
+                    thumb = cover.resize((TILE, TILE), Image.LANCZOS)
+                    same = thumb.tobytes()
+                    self.history = ([thumb] + [t for t in self.history
+                                               if t.tobytes() != same])[:GRID * GRID]
+                    save_history(self.history)
+                    log(f"Showing: {label} (Spotify answered in {answered - started:.2f}s, "
+                        f"cover downloaded in {time.monotonic() - answered:.2f}s)")
+
+                # Only while nothing plays, so music is never kept waiting.
+                if not is_playing and self.settings.values["idle_weather"]:
+                    self.weather.refresh()
+
+            except LoginRejected as err:
+                self.fatal = str(err)
+                return
+            except requests.RequestException as err:
+                log(f"Network problem, will retry: {err}")
+                time.sleep(10)
+            except Exception as err:    # Keep going whatever happens.
+                log(f"Unexpected problem, will retry: {err!r}")
+                time.sleep(10)
+
+            wait = self.settings.values["poll_seconds"]
+            if remaining is not None:
+                # Ask again just after the item ends, to catch the next cover at once.
+                wait = min(wait, remaining + 0.3)
+            time.sleep(wait)
+
+
+# ----- Panel ----------------------------------------------------------------
+
+def make_matrix(values):
+    options = RGBMatrixOptions()
+    options.rows = SIZE
+    options.cols = SIZE
+    options.hardware_mapping = "regular"   # Triple LED Matrix Bonnet, Port 1.
+    options.brightness = values["brightness"]
+    options.gpio_slowdown = values["gpio_slowdown"]
+    options.pwm_bits = values["pwm_bits"]
+    options.pwm_dither_bits = values["pwm_dither_bits"]
+    if values["refresh_limit_hz"]:
+        options.limit_refresh_rate_hz = values["refresh_limit_hz"]
+    options.show_refresh_rate = bool(values["show_refresh_rate"])
+    options.drop_privileges = False        # Keep access to config.json.
+    return RGBMatrix(options=options)
+
+
+def describe(values, keys=None):
+    return ", ".join(f"{k}={values[k]}" for k in values if keys is None or k in keys)
+
+
+def main():
+    config = load_config()
+    settings = Settings()
+    matrix = make_matrix(settings.values)
+
+    def shutdown(signum, frame):
+        matrix.Clear()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
+
+    poller = Poller(Spotify(config), settings)
+    poller.start()
+    log("Running. Play something on Spotify.")
+    log("Settings: " + describe(settings.values))
+
+    cover = None            # The unscaled cover now on the panel, or None if dark.
+    cover_version = 0
+    disc_source = None      # The styled cover the disc pictures are turned from.
+    disc_frames = {}        # Disc pictures already made, by position.
+    still = None            # The styled square cover, before the progress bar.
+    idle_base = None        # The idle clock without the dog: (what it shows, picture).
+    dog_act = None          # What the dog is doing on the idle clock, if anything.
+    dog_since = 0.0         # When that began.
+    next_dog = 0.0          # When it may next show up.
+    last_drawn = None       # What is on the panel now, so nothing is drawn twice.
+    angle = 0.0             # Where the disc is, in degrees.
+    speed = 0.0             # How fast it is turning, in degrees per second.
+    last_tick = time.monotonic()
+    next_settings_check = 0.0
+
+    # Each picture is drawn on a hidden canvas, then swapped onto the panel
+    # between redraws, so a half-drawn picture is never visible.
+    canvas = matrix.CreateFrameCanvas()
+
+    def show(picture):
+        nonlocal canvas
+        matrix.brightness = values["brightness"]
+        canvas.SetImage(picture)
+        canvas = matrix.SwapOnVSync(canvas)
+
+    def forget_pictures():
+        nonlocal disc_source, last_drawn, still, idle_base
+        disc_source = None
+        still = None
+        idle_base = None
+        disc_frames.clear()
+        last_drawn = None
+
+    while True:
+        now = time.monotonic()
+        dt = min(now - last_tick, 0.25)   # A stall must not make the disc jump.
+        last_tick = now
+        values = settings.values
+
+        # Settings file: looked at once a second so edits show up quickly.
+        if now >= next_settings_check:
+            next_settings_check = now + 1.0
+            differ = settings.changed()
+            if differ:
+                values = settings.values
+                log("Settings changed: " + describe(values, differ))
+                if differ & RESTART_KEYS:
+                    # These are fixed when the panel driver starts, so start over.
+                    log("Restarting to apply panel driver settings")
+                    matrix.Clear()
+                    sys.stdout.flush()
+                    os.execv(sys.executable, [sys.executable] + sys.argv)
+                forget_pictures()
+
+        if poller.fatal:
+            matrix.Clear()
+            sys.exit(poller.fatal)
+
+        poller.arrived.clear()   # Cleared before the snapshot, so no cover is missed.
+        is_playing, last_active, new_cover, version = poller.snapshot()
+        if version != cover_version and new_cover is not None:
+            cover = new_cover
+            cover_version = version
+            forget_pictures()
+
+        if cover is not None and not is_playing:
+            if time.time() - last_active > values["idle_blank_seconds"]:
+                cover = None
+                speed = 0.0
+                poller.forget()
+                forget_pictures()
+                log("Idle")
+
+        if cover is None:
+            if not values["idle_clock"]:
+                if last_drawn != ("dark",):
+                    matrix.Clear()
+                    last_drawn = ("dark",)
+                poller.arrived.wait(0.2)
+                continue
+            # Now and then the dog digs out of an edge, trots along it and digs
+            # back in. Between visits the clock is only redrawn each minute.
+            pose = None
+            if values["idle_dog"]:
+                if dog_act is None and now >= next_dog:
+                    dog_act, dog_since = random_act(), now
+                if dog_act is not None:
+                    pose = idle_pose(dog_act, now - dog_since)
+                    if pose is None:
+                        dog_act = None
+                        next_dog = now + random.uniform(15, 45)
+            else:
+                dog_act = None
+            clock = time.localtime()
+            weather = poller.weather.now() if values["idle_weather"] else None
+            face = (clock.tm_hour, clock.tm_min, weather)
+            key = ("clock", face, pose)
+            if key != last_drawn:
+                if idle_base is None or idle_base[0] != face:
+                    idle_base = (face, clock_picture(poller.history, clock, weather))
+                picture = idle_base[1]
+                if pose is not None:
+                    picture = picture.copy()
+                    picture.paste(dog_sheet(pose), (0, 0), dog_sheet(pose))
+                show(picture)
+                last_drawn = key
+            poller.arrived.wait(0.1 if pose is not None else 0.2)
+            continue
+
+        fraction = poller.fraction() if values["progress_line"] else None
+
+        # The dog trots while the music plays and stands still on pause.
+        step = None
+        if values["progress_dog"] and fraction is not None:
+            step = int(now * DOG_PACE) % 2 if is_playing else 0
+
+        if values["spinning_disc"]:
+            full = values["spin_rpm"] * 6.0            # Turns per minute to degrees per second.
+            target = full if is_playing else 0.0
+            speed = step_speed(speed, target, full, values["spin_start_seconds"],
+                               values["spin_stop_seconds"], dt)
+            angle = (angle + speed * dt) % 360.0
+            position = int(angle / DISC_STEP) % (360 // DISC_STEP)
+            lit = None if fraction is None else int(fraction * 256)
+            key = ("disc", position, lit, step)
+            if key != last_drawn:
+                picture = disc_frames.get(position)
+                if picture is None:
+                    if disc_source is None:
+                        disc_source = style(cover, values, DISC_SOURCE)
+                    mask = DISC_MASK_RINGED if values["progress_line"] else DISC_MASK
+                    picture = disc_frame(disc_source, position * DISC_STEP, mask)
+                    disc_frames[position] = picture
+                if lit is not None:
+                    picture = with_ring(picture, lit, step, values["progress_rainbow"])
+                show(picture)
+                last_drawn = key
+            moving = speed > 0 or target > 0
+            pause = 1.0 / values["spin_fps"] if moving else 0.2
+            time.sleep(max(0.0, pause - (time.monotonic() - now)))
+        else:
+            speed = 0.0
+            lit = None if fraction is None else int(fraction * SIZE)
+            key = ("still", lit, step)
+            if key != last_drawn:
+                if still is None:
+                    still = style(cover, values)
+                show(still if lit is None else
+                     with_bar(still, lit, step, values["progress_rainbow"]))
+                last_drawn = key
+            # A trotting dog needs more pictures per second than a still cover.
+            poller.arrived.wait(1 / 15 if step is not None and is_playing else 0.2)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,3 @@
+# Copy this file to pi.conf and put your own Pi's login here.
+# pi.conf is not in git, so your username and hostname stay private.
+PI=pi@raspberrypi.local

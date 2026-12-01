@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Checks the picture-drawing code on the Mac, where the panel driver is missing.
+
+    python3 check_pictures.py            # run the checks
+    python3 check_pictures.py preview    # also write preview.png to look at
+
+Needs Pillow. The panel driver and requests are replaced with empty stand-ins.
+"""
+
+import sys
+import time
+import types
+
+for name in ("rgbmatrix", "requests"):
+    if name == "requests":
+        try:
+            __import__(name)
+            continue
+        except ImportError:
+            pass
+    stand_in = types.ModuleType(name)
+    stand_in.RGBMatrix = stand_in.RGBMatrixOptions = stand_in.Session = object
+    stand_in.RequestException = Exception
+    sys.modules[name] = stand_in
+
+from PIL import Image, ImageChops
+
+import nowplaying as np
+
+S = np.SIZE
+cover = Image.radial_gradient("L").resize((300, 300))
+cover = Image.merge("RGB", (cover, cover.rotate(90), cover.transpose(Image.FLIP_LEFT_RIGHT)))
+styled = np.style(cover, np.DEFAULT_SETTINGS)
+
+# Still cover: the bar is the bottom rows only, white for the played part.
+half = np.with_bar(styled, S // 2)
+assert half.getpixel((0, S - 1)) == (255, 255, 255)
+assert half.getpixel((S - 1, S - 1)) == (0, 0, 0)
+top = (0, 0, S, S - np.BAR - 1)
+assert half.crop(top).tobytes() == styled.crop(top).tobytes()
+assert half.getpixel((0, S - np.BAR - 1)) == (0, 0, 0)
+assert np.with_bar(styled, 0).getpixel((0, S - 1)) == (0, 0, 0)
+
+# Disc ring: starts at 12 o'clock, runs clockwise, and never touches the middle.
+quarter = np.ring_mask(64)
+assert quarter.getpixel((53, 9)) > 150       # Upper right of the ring: played.
+assert quarter.getpixel((10, 9)) <= 40       # Upper left of the ring: not yet.
+assert quarter.getpixel((S // 2, S // 2)) == 0
+assert max(np.ring_mask(256).getdata()) == 255 and np.ring_mask(0).getextrema()[1] <= 40
+source = np.style(cover, np.DEFAULT_SETTINGS, np.DISC_SOURCE)
+disc = disc_plain = Image.composite(np.WHITE, np.disc_frame(source, 30, np.DISC_MASK_RINGED), quarter)
+assert disc.size == (S, S)
+
+# Dog on the still cover: it walks the width and the bar streams from its body.
+assert len({len(row) for row in np.DOG_ROWS + np.DOG_PAWS}) == 1
+cream = np.DOG_COLORS["C"]
+walked = np.with_bar(styled, S // 2, dog=0)
+tail = (S // 2) * (S - np.DOG.width) // S
+assert cream in walked.getdata() and cream not in half.getdata()
+body = S - np.DOG.height + 5
+assert walked.getpixel((0, body)) == walked.getpixel((tail, body)) == (255, 255, 255)   # Trail at body height.
+assert walked.getpixel((0, body - 1)) == walked.getpixel((0, body + np.BAR)) == (0, 0, 0)   # Dark edges.
+assert (255, 255, 255) not in walked.crop((tail + np.DOG.width, body - 1, S, S)).getdata()   # Nothing ahead of it.
+assert walked.crop((0, S - 2, tail, S)).tobytes() == styled.crop((0, S - 2, tail, S)).tobytes()   # Cover below the trail.
+assert np.DOG_COLORS["W"] in walked.crop((tail, S - 2, S, S - 1)).getdata()   # Paws on the bottom edge.
+assert np.with_bar(styled, 0, dog=0).crop((np.DOG.width, 0, S, S)).tobytes() == styled.crop((np.DOG.width, 0, S, S)).tobytes()
+assert cream in np.with_bar(styled, S, dog=0).crop((S - 6, 0, S, S)).getdata()     # Reaches the end.
+assert np.with_bar(styled, 9, dog=0).tobytes() != np.with_bar(styled, 9, dog=1).tobytes()
+
+# Dog on the disc: bent round the ring, whole at every step, nose never past
+# 12 o'clock, and a quarter of the way round it is the same dog turned.
+base = np.disc_frame(source, 30, np.DISC_MASK_RINGED)
+for lit in range(257):
+    for step in (0, 1):
+        assert cream in np.with_ring(base, lit, step).getdata()
+whole = sum(1 for p in np.curved_dog(0, 0).getdata() if p[3])
+assert all(abs(sum(1 for p in np.curved_dog(place, 0).getdata() if p[3]) - whole) < whole * 0.2
+           for place in range(0, 257, 7))
+assert np.curved_dog(70, 0).tobytes() == np.curved_dog(6, 0).transpose(Image.ROTATE_270).tobytes()
+assert np.curved_dog(128, 0).getbbox()[3] == S        # Halfway: paws at the very bottom.
+assert np.curved_dog(9, 0).tobytes() != np.curved_dog(9, 1).tobytes()
+assert np.with_ring(base, 64, None).tobytes() == disc_plain.tobytes()
+assert np.with_ring(base, 128, 0).getpixel((53, 9)) > (150,) * 3      # Trail behind the dog.
+assert np.with_ring(base, 128, 0).getpixel((10, 9)) < (150,) * 3      # Dark ahead of it.
+
+# Rainbow: same shape as the white line, in colors that change along it.
+def colorful(pixel):
+    return max(pixel) - min(pixel) > 100
+for dog in (None, 0):
+    white, bright = np.with_bar(styled, 50, dog), np.with_bar(styled, 50, dog, rainbow=True)
+    changed = [(x, y) for y in range(S) for x in range(S) if white.getpixel((x, y)) != bright.getpixel((x, y))]
+    assert changed and all(white.getpixel(at) == (255, 255, 255) and colorful(bright.getpixel(at)) for at in changed)
+    assert len({bright.getpixel(at) for at in changed}) > 10
+    white, bright = np.with_ring(base, 200, dog), np.with_ring(base, 200, dog, rainbow=True)
+    assert white.tobytes() != bright.tobytes() and colorful(bright.getpixel((53, 9)))
+    assert bright.getpixel((53, 9)) != bright.getpixel((53, 54))
+
+# Clock: every time of day draws, digits are white, and it works with no covers.
+thumbs = [cover.rotate(40 * i).resize((np.TILE, np.TILE)) for i in range(5)]
+for hour in range(24):
+    for minute in (0, 9, 38, 59):
+        now = time.struct_time((2026, 1, 1, hour, minute, 0, 0, 1, 0))
+        for history in ([], thumbs):
+            picture = np.clock_picture(history, now)
+            assert picture.size == (S, S) and (255, 255, 255) in picture.getdata()
+assert set("0123456789-°") == set(np.DIGITS) and len(set(np.DIGITS.values())) == len(np.DIGITS)
+
+# Idle dog: a visit starts and ends with no dog in sight, the dog is whole and
+# on its edge while it trots, and never runs off the end of an edge.
+def coat(pose):
+    return sum(1 for p in np.dog_sheet(pose).getdata() if p[:3] == cream)
+for _ in range(300):
+    act = np.random_act()
+    edge, left, start, distance = act
+    length = 2 * np.DIG_SECONDS + distance / np.TROT_SPEED
+    assert np.idle_pose(act, length) is None and distance >= 12
+    assert coat(np.idle_pose(act, 0)) == 0 and coat(np.idle_pose(act, length - 0.001)) == 0
+    for age in (np.DIG_SECONDS, length / 2, length - np.DIG_SECONDS - 0.001):
+        box = np.dog_sheet(np.idle_pose(act, age)).getbbox()
+        wide, high = box[2] - box[0], box[3] - box[1]
+        assert {wide, high} == {np.DOG.width, np.DOG.height}, (act, age, box)
+        assert (box[3] == S, box[2] == S, box[1] == 0, box[0] == 0)[edge]
+# Digging: partly out of the ground, with dirt about, both coming and going.
+act = (0, False, 20, 20)
+whole = coat(np.idle_pose(act, np.DIG_SECONDS))
+for age in (np.DIG_SECONDS * 0.45, 2 * np.DIG_SECONDS + 20 / np.TROT_SPEED - np.DIG_SECONDS * 0.3):
+    sheet = np.dog_sheet(np.idle_pose(act, age))
+    assert 0 < coat(np.idle_pose(act, age)) < whole
+    assert any(p[:3] in np.DIRT for p in sheet.getdata())
+
+# Weather: every code has a picture, every picture fits its place, and the
+# weather never touches the clock's own quarters unless it is the small tag.
+kinds = {np.weather_kind(code, day) for code in range(100) for day in (0, 1)}
+assert kinds == set(np.SKIES) == set(np.SKIES_SMALL)
+assert all(sky.width <= 18 and sky.height <= 16 for sky in np.SKIES.values())
+assert all(len({len(row) for row in rows}) == 1 for rows in list(np.SKY_PARTS.values()) + list(np.SKY_SMALL.values()))
+nine = time.struct_time((2026, 1, 1, 21, 38, 0, 0, 1, 0))
+ten = time.struct_time((2026, 1, 1, 22, 38, 0, 0, 1, 0))
+for kind in np.SKIES:
+    for degrees in (-12, 5, 72, 104):
+        plain, with_it = np.clock_picture(thumbs, nine), np.clock_picture(thumbs, nine, (degrees, kind))
+        differ = ImageChops.difference(plain, with_it).getbbox()
+        assert differ and differ[2] <= S // 2 and differ[3] <= S // 2, (kind, degrees, differ)
+        # At 10 o'clock the small weather sits in the middle with clear rows
+        # between it and the digits above and below, and nothing else there.
+        with_it = np.clock_picture(thumbs, ten, (degrees, kind))
+        lit = [any(max(with_it.getpixel((x, y))) > 150 for x in range(S)) for y in range(S)]
+        assert lit[24] and lit[39] and lit[30] and lit[34], (kind, degrees)
+        assert not any(lit[25:29]) and not any(lit[36:39]), (kind, degrees, lit[25:39])
+        across = [x for x in range(S) if any(max(with_it.getpixel((x, y))) > 150 for y in range(29, 36))]
+        assert across[-1] - across[0] < 17 and abs((across[0] + across[-1]) / 2 - S / 2) <= 1.5, (kind, degrees, across)
+
+print("picture checks passed")
+
+if sys.argv[1:] == ["preview"]:
+    now = time.struct_time((2026, 1, 1, 21, 38, 0, 0, 1, 0))
+    one = time.struct_time((2026, 1, 1, 13, 5, 0, 0, 1, 0))
+    dogs = [np.with_ring(base, lit, lit % 2) for lit in (0, 60, 128, 200, 256)]
+    ten = time.struct_time((2026, 1, 1, 22, 38, 0, 0, 1, 0))
+    shots = [np.clock_picture(thumbs, now, (72, "partly")), np.clock_picture(thumbs, one, (-5, "snow")),
+             np.clock_picture(thumbs, ten, (72, "rain")), np.clock_picture(thumbs, ten, (104, "sun")),
+             np.with_bar(styled, 50, 0, True), np.with_bar(styled, 50, None, True),
+             np.with_ring(base, 200, 1, True),
+             np.with_bar(styled, 4, 1), np.with_bar(styled, 40, 0), *dogs,
+             np.with_bar(styled, 40), disc, np.clock_picture(thumbs, now),
+             np.clock_picture(thumbs, one), np.clock_picture([], now)]
+    sheet = Image.new("RGB", (len(shots) * (S + 4), S), (40, 40, 40))
+    for i, shot in enumerate(shots):
+        sheet.paste(shot, (i * (S + 4), 0))
+    sheet.resize((sheet.width * 6, sheet.height * 6), Image.NEAREST).save("preview.png")
+    print("wrote preview.png")
