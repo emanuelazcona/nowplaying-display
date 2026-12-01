@@ -161,16 +161,21 @@ def board(state, period=0, clock="", short="", ours="NY", scores=("101", "99")):
          "status": {"period": period, "displayClock": clock, "type": {"state": state, "shortDetail": short}},
          "competitions": [{"competitors": [{"team": {"abbreviation": "BOS"}, "score": scores[1]},
                                            {"team": {"abbreviation": ours}, "score": scores[0]}]}]}]}
-assert np.todays_game(board("post", ours="LAL")) == (None, None) == np.todays_game({})
-pre, tip = np.todays_game(board("pre"))
+assert np.todays_game(board("post", ours="LAL"), "NYK") == (None, None) == np.todays_game({}, "NYK")
+assert np.todays_game(board("post", 4, ours="LAL"), "LAL")[0] == ("post", 101, 99, "BOS", "FINAL", "LAL")
+pre, tip = np.todays_game(board("pre"), "NYK")
 assert pre[:4] == ("pre", None, None, "BOS") and ":" in pre[4] and tip == 1796085000
-assert np.todays_game(board("in", 3, "5:42", "5:42 - 3rd"))[0] == ("in", 101, 99, "BOS", "Q3 5:42")
-assert np.todays_game(board("in", 2, "0.0", "Halftime"))[0][4] == "HALF"
-assert np.todays_game(board("in", 5, "2:10", "2:10 - OT"))[0][4] == "OT 2:10"
-assert np.todays_game(board("post", 4))[0] == ("post", 101, 99, "BOS", "FINAL")
-assert np.todays_game(board("post", 6))[0][4] == "F/OT"
-games = [pre, ("in", 101, 99, "BOS", "Q3 5:42"), ("in", 88, 120, "UTAH", "OT2 45.3"),
-         ("post", 131, 128, "SA", "F/OT"), ("post", 99, 101, "WSH", "FINAL")]
+assert np.todays_game(board("in", 3, "5:42", "5:42 - 3rd"), "NYK")[0] == ("in", 101, 99, "BOS", "Q3 5:42", "NYK")
+assert np.todays_game(board("in", 2, "0.0", "Halftime"), "NYK")[0][4] == "HALF"
+assert np.todays_game(board("in", 5, "2:10", "2:10 - OT"), "NYK")[0][4] == "OT 2:10"
+assert np.todays_game(board("post", 4), "NYK")[0] == ("post", 101, 99, "BOS", "FINAL", "NYK")
+assert np.todays_game(board("post", 6), "NYK")[0][4] == "F/OT"
+games = [pre, ("in", 101, 99, "BOS", "Q3 5:42", "NYK"), ("in", 88, 120, "UTA", "OT2 45.3", "NYK"),
+         ("post", 131, 128, "SAS", "F/OT", "MIN"), ("post", 99, 101, "WAS", "FINAL", "BKN")]
+# Every team has ESPN's name for it and two colors, and no two share a name.
+assert len(np.TEAMS) == 30 == len(np.TEAM_CODES) and all(len(code) == 3 for code in np.TEAMS)
+assert np.todays_game(board("post", 4, ours="UTAH"), "UTA")[0][5] == "UTA"
+assert np.todays_game(board("post", 4, ours="GS", scores=("90", "80")), "BOS")[0][:4] == ("post", 80, 90, "GSW")
 for game in games:
     plain, with_it = np.clock_picture(thumbs, nine), np.clock_picture(thumbs, nine, None, game)
     differ = ImageChops.difference(plain, with_it).getbbox()
@@ -184,6 +189,23 @@ for game in games:
     assert across[0] >= 1 and across[-1] <= S - 2 and abs((across[0] + across[-1]) / 2 - S / 2) <= 2, (game, across)
 # A game takes the spot when both are given.
 assert np.clock_picture(thumbs, nine, (72, "sun"), games[1]).tobytes() == np.clock_picture(thumbs, nine, None, games[1]).tobytes()
+
+# Clock over the music: the info line on top, the time under it, and the
+# bottom rows left clear for the bar and the dog, at every hour.
+black = Image.new("RGB", (S, S))
+for hour in range(24):
+    for extra in ((None, None), ((72, "sun"), None), (None, games[1]), (None, games[2])):
+        over = np.with_sheet(black, np.playing_sheet(hour, 38, *extra))
+        lit = [any(max(over.getpixel((x, y))) > 100 for x in range(S)) for y in range(S)]
+        across = [x for x in range(S) if any(max(over.getpixel((x, y))) > 100 for y in range(S))]
+        assert lit[np.TIME_Y] and lit[np.TIME_Y + np.TIME_H - 1] and not any(lit[np.TIME_Y + np.TIME_H:]), (hour, extra)
+        assert any(lit[:np.TIME_Y - 2]) == (extra != (None, None)) and not lit[np.TIME_Y - 2], (hour, extra)
+        assert across[0] >= 1 and across[-1] <= S - 2, (hour, extra, across)
+assert np.TIME_Y + np.TIME_H + 1 < S - np.DOG.height
+dimmed = np.with_sheet(styled, np.playing_sheet(9, 38, None, None))
+assert dimmed.getpixel((0, S - 1)) < styled.getpixel((0, S - 1))
+barred = np.with_bar(dimmed, 40, 0)
+assert barred.getpixel((0, S - np.DOG.height + 5)) == (255, 255, 255) and cream in barred.getdata()
 
 print("picture checks passed")
 

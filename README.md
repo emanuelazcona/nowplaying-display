@@ -152,9 +152,13 @@ town or one nearby, not the exact house.
 On a day the team plays, the idle clock also shows the game, taking turns with the weather
 every 8 seconds: the tip-off time before it starts, the live score with the quarter and
 clock while it is on (updated every 20 seconds), and the final score afterwards. The data is
-ESPN's public scoreboard, which needs no account but is unofficial and could change. To
-follow another NBA team, change `TEAM`, `TEAM_LABEL` and the two team colors near the top of
-`nowplaying.py`.
+ESPN's public scoreboard, which needs no account but is unofficial and could change.
+
+The team is the `team` setting in `settings.json`, as three letters in quotes. The default
+is `"NYK"`. The card uses that team's colors. The choices are:
+
+`ATL` `BOS` `BKN` `CHA` `CHI` `CLE` `DAL` `DEN` `DET` `GSW` `HOU` `IND` `LAC` `LAL` `MEM`
+`MIA` `MIL` `MIN` `NOP` `NYK` `OKC` `ORL` `PHI` `PHX` `POR` `SAC` `SAS` `TOR` `UTA` `WAS`
 
 ## Settings
 All settings are in `settings.json` on the Pi. Edit it while the program runs
@@ -176,10 +180,12 @@ marked RESTARTS make the program restart itself, and the panel goes dark for a f
 | `progress_line` | 1 | 0 = off, 1 = a line that fills as the track plays. |
 | `progress_dog` | 1 | 0 = off, 1 = a golden dachshund leads the progress line. |
 | `progress_rainbow` | 0 | 0 = white progress line, 1 = rainbow. |
+| `playing_clock` | 0 | 0 = off, 1 = the time, weather and score over the cover while music plays, with the progress bar along the bottom. |
 | `idle_clock` | 1 | 0 = dark panel when idle, 1 = clock over the recently shown covers. |
 | `idle_dog` | 1 | 0 = off, 1 = the dachshund digs out of an edge of the idle clock, trots along it and digs back in. |
 | `idle_weather` | 1 | 0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock. |
-| `idle_scores` | 1 | 0 = off, 1 = today's Knicks game on the idle clock, taking turns with the weather. |
+| `idle_scores` | 1 | 0 = off, 1 = today's game for your team on the clock, taking turns with the weather. |
+| `team` | "NYK" | The NBA team to follow, as three letters in quotes, like "NYK", "BOS" or "LAL". See Scores above. |
 | `poll_seconds` | 5 | 1 to 60. How often to ask Spotify what is playing. |
 | `idle_blank_seconds` | 300 | 10 and up. Idle (clock or dark panel) after this long with nothing playing. |
 | `pwm_bits` | 8 | 1 to 11. Color depth. Higher = smoother shading, slower redraw. RESTARTS. |
