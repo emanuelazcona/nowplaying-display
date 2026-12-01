@@ -145,9 +145,9 @@ for kind in np.SKIES:
         # between it and the digits above and below, and nothing else there.
         with_it = np.clock_picture(thumbs, ten, (degrees, kind))
         lit = [any(max(with_it.getpixel((x, y))) > 150 for x in range(S)) for y in range(S)]
-        assert lit[24] and lit[39] and lit[30] and lit[34], (kind, degrees)
-        assert not any(lit[25:29]) and not any(lit[36:39]), (kind, degrees, lit[25:39])
-        across = [x for x in range(S) if any(max(with_it.getpixel((x, y))) > 150 for y in range(29, 36))]
+        assert lit[22] and lit[41] and lit[29] and lit[33], (kind, degrees)
+        assert not any(lit[23:28]) and not any(lit[34:41]), (kind, degrees, lit[23:41])
+        across = [x for x in range(S) if any(max(with_it.getpixel((x, y))) > 150 for y in range(28, 35))]
         assert across[-1] - across[0] < 17 and abs((across[0] + across[-1]) / 2 - S / 2) <= 1.5, (kind, degrees, across)
 
 # Scores: the game is picked out of the scoreboard in every state, and the
@@ -207,9 +207,16 @@ for game in games:
                if old == (255, 255, 255)), game
     with_it = np.clock_picture(thumbs, ten, None, game)
     lit = [any(max(with_it.getpixel((x, y))) > 100 for x in range(S)) for y in range(S)]
-    assert lit[30] and not any(lit[25:29]) and not any(lit[36:39]), (game, lit[25:39])
-    across = [x for x in range(S) if any(max(with_it.getpixel((x, y))) > 100 for y in range(29, 36))]
+    # Two lines between the rows of digits, with dark rows around each.
+    assert lit[22] and lit[26] and lit[30] and lit[33] and lit[37] and lit[41], (game, lit[22:42])
+    assert not any(lit[23:26]) and not any(lit[31:33]) and not any(lit[38:41]), (game, lit[22:42])
+    across = [x for x in range(S) if any(max(with_it.getpixel((x, y))) > 100 for y in range(25, 39))]
     assert across[0] >= 1 and across[-1] <= S - 2 and abs((across[0] + across[-1]) / 2 - S / 2) <= 2, (game, across)
+# Both teams are named, visitors first, with an at sign between them.
+names = lambda game, scores: " ".join(text for text, _ in np.matchup(game, scores))
+assert names(games[6], True) == "ATL 132 @ NYK 108" and names(games[1], False) == "NYK @ CHI"
+assert names(games[0], False) == "BOS @ NYK" and np.text_width("NYK@CHI") == 29
+assert all(len(row) == 5 for row in np.AT_SIGN) and len(np.AT_SIGN) == 5
 # A game takes the spot when both are given.
 assert np.clock_picture(thumbs, nine, (72, "sun"), games[2]).tobytes() == np.clock_picture(thumbs, nine, None, games[2]).tobytes()
 

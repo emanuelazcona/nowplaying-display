@@ -803,19 +803,40 @@ LETTERS = {
 }
 
 
+# The at sign needs more room than a letter: 5 pixels wide.
+AT_SIGN = [".###.", "#..##", "#.#.#", "#.##.", ".####"]
+
+
 def text_width(text):
-    return len(text) * 4 - 1
+    return sum(6 if char == "@" else 4 for char in text) - 1
 
 
 def draw_text(draw, text, x, y, fill):
     """Small outlined capital letters with their top left corner at x, y."""
-    dots = [(x + i * 4 + column, y + row)
-            for i, char in enumerate(text.upper())
-            for row, bits in enumerate(LETTERS.get(char, LETTERS["-"]))
-            for column in range(3) if int(bits) & (4 >> column)]
+    dots = []
+    for char in text.upper():
+        if char == "@":
+            dots += [(x + column, y + row) for row, bits in enumerate(AT_SIGN)
+                     for column, bit in enumerate(bits) if bit == "#"]
+            x += 6
+        else:
+            dots += [(x + column, y + row)
+                     for row, bits in enumerate(LETTERS.get(char, LETTERS["-"]))
+                     for column in range(3) if int(bits) & (4 >> column)]
+            x += 4
     for dot_x, dot_y in dots:
         draw.rectangle((dot_x - 1, dot_y - 1, dot_x + 1, dot_y + 1), fill=(0, 0, 0))
     draw.point(dots, fill=fill)
+
+
+def draw_parts(draw, parts, y, left=0, right=SIZE):
+    """Pieces of small text in their own colors, as [(text, color), ...], on
+    one row, with a little space between them, centered between left and right."""
+    wide = sum(text_width(text) + 2 for text, _ in parts) - 2
+    x = max(left, left + (right - left - wide) // 2)
+    for text, color in parts:
+        draw_text(draw, text, x, y, color)
+        x += text_width(text) + 2
 
 
 # One game for the clock. state is "pre", "in" or "post". The scores are None
@@ -889,52 +910,65 @@ def season_games(data, team, now=None):
     return last, coming, tip
 
 
+def matchup(game, scores):
+    """Who played whom, the visitors first, as colored pieces of text:
+    ATL 132 @ NYK 108, or just ATL @ NYK. The side in front is brighter."""
+    game = Game(*game)
+    white, dim = (255, 255, 255), (150, 150, 150)
+    us = (game.team, TEAMS[game.team][1], game.ours, game.theirs)
+    them = (game.rival, RIVAL_COLOR, game.theirs, game.ours)
+    parts = []
+    for name, color, points, other in ((us, them) if game.away else (them, us)):
+        parts.append((name, color))
+        if scores:
+            parts.append((str(points), white if points >= other else dim))
+        parts.append(("@", dim))
+    return parts[:-1]
+
+
 def draw_score(picture, game, small, line=None, tight=False):
     """Put a game on the clock, where the weather goes: the top left quarter,
-    or one small line when small: in the very middle unless line gives another
-    row for it. tight squeezes the big version into fewer rows. A game to come
-    shows who, where and when; one under way or over shows the score."""
+    or when small, two short lines whose first row is line (the middle of the
+    panel if it is None). tight squeezes the big version into fewer rows. Both
+    teams are always named, the visitors first: ATL @ NYK."""
     state, ours, theirs, rival, detail, team, day, away = Game(*game)
     _, team_color, team_line = TEAMS[team]
     draw = ImageDraw.Draw(picture)
     half = SIZE // 2
     white, dim = (255, 255, 255), (150, 150, 150)
-    live = LIVE_COLOR if state == "in" else dim
+    when = f"{day} {detail}" if state == "pre" else detail
+    when_color = white if state == "pre" else LIVE_COLOR if state == "in" else dim
     if small:
-        # One line. To come: who, the day and the time. Otherwise our score in
-        # the team color, theirs, then how far along or when it was.
-        if state == "pre":
-            parts = [(rival, team_color), (day, white), (detail.split()[0], white)]
-        else:
-            parts = [(f"{ours}-", team_color), (str(theirs), white), (detail, live)]
-        gaps = [1 if text.endswith("-") else 3 for text, _ in parts]
-        x = (SIZE - sum(text_width(text) + gap for (text, _), gap in zip(parts, gaps)) + gaps[-1]) // 2
-        for (text, color), gap in zip(parts, gaps):
-            draw_text(draw, text, x, half - 2 if line is None else line, color)
-            x += text_width(text) + gap
+        # Two lines: who played whom, with the score if there is one, then
+        # the day and time, how far along it is, or when it was.
+        top = half - 6 if line is None else line
+        draw_parts(draw, matchup(game, state != "pre"), top)
+        draw_parts(draw, [(when, when_color)], top + 7)
+        return
+    first, apart, rule, last = (1, 8, 17, 19) if tight else (2, 9, 20, 23)
+    if state == "pre":
+        # To come: who and where, the day, and under the line the time.
+        draw_parts(draw, matchup(game, False), first + 1, 0, half)
+        draw_parts(draw, [(day, white)], first + apart + 1, 0, half)
+        draw.line((1, rule, half - 2, rule), fill=team_line)
+        draw_parts(draw, [(detail, team_color)], last, 0, half)
         return
     # Two rows, name on the left and score on the right, ours first. The side
     # in front has the brighter score. Under a thin line, how far along it is.
     rows = [(team, ours, theirs, team_color), (rival, theirs, ours, RIVAL_COLOR)]
-    first, apart, rule, last = (1, 8, 17, 19) if tight else (2, 9, 20, 23)
     for i, (name, points, other, color) in enumerate(rows):
         y = first + i * apart
         draw_text(draw, name, 1, y + 1, color)
-        if points is not None:
-            # A 1 is drawn as a single bar, so 101 does not read as 10 1.
-            widths = [1 if char == "1" else 5 for char in str(points)]
-            left = half - 1 - (sum(widths) + 2 * (len(widths) - 1))
-            for grow, fill in ((1, (0, 0, 0)), (0, white if points >= other else dim)):
-                x = left
-                for char, wide in zip(str(points), widths):
-                    draw_digit(draw, char, x, y, grow, fill, wide, 7, 1)
-                    x += wide + 2
-        elif state == "pre":
-            # No score yet: the day beside our name, and AT or VS beside theirs.
-            note = (day, white) if i == 0 else ("AT" if away else "VS", dim)
-            draw_text(draw, note[0], half - 1 - text_width(note[0]), y + 1, note[1])
+        # A 1 is drawn as a single bar, so 101 does not read as 10 1.
+        widths = [1 if char == "1" else 5 for char in str(points)]
+        left = half - 1 - (sum(widths) + 2 * (len(widths) - 1))
+        for grow, fill in ((1, (0, 0, 0)), (0, white if points >= other else dim)):
+            x = left
+            for char, wide in zip(str(points), widths):
+                draw_digit(draw, char, x, y, grow, fill, wide, 7, 1)
+                x += wide + 2
     draw.line((1, rule, half - 2, rule), fill=team_line)
-    color = team_color if state == "pre" else white if state == "in" else dim
+    color = white if state == "in" else dim
     dot = state == "in" and text_width(detail) + 4 <= half - 2
     if state == "in" and not dot:
         color = LIVE_COLOR                  # No room for the dot: red letters instead.
@@ -961,20 +995,25 @@ def clock_picture(history, now, weather=None, game=None):
 def draw_clock(picture, hour, minute, weather=None, game=None, floor=SIZE):
     """The clock face: four big outlined digits, one per quarter of the panel,
     hours over minutes, like 9 over 38. The game or the weather goes in the top
-    left quarter, or at 10, 11 and 12 o'clock, when the hour needs that
-    quarter, on a small line between the two rows. floor is the first row to
-    leave clear at the bottom: the whole face is squeezed to fit above it."""
+    left quarter. At 10, 11 and 12 o'clock the hour needs that quarter, so the
+    digits are shorter and it goes in the band between the two rows instead.
+    floor is the first row to leave clear at the bottom: the whole face is
+    squeezed to fit above it."""
     small = bool(weather or game) and (hour % 12 or 12) >= 10
     half = SIZE // 2
-    if floor == SIZE:
-        high = DIGIT_H - 2 if small else DIGIT_H
-        rows = (1, SIZE - 1 - high) if small else ((half - high) // 2 - 1, half + (half - high) // 2 + 1)
-        line = None
-    else:
-        # Digits as tall as fit, with an even height so their bars line up.
-        high = min(DIGIT_H - (2 if small else 0), (floor - (14 if small else 5)) // 2 // 2 * 2)
+    line = None
+    if small:
+        # The band holds two lines of small text, 14 rows with their outlines.
+        # The digits get the rest, with an even height so their bars line up.
+        high = min(DIGIT_H - 4, (floor - 18) // 2 // 2 * 2)
         rows = (1, floor - 1 - high)
-        line = (floor - 5) // 2
+        line = high + 2 + (floor - 2 * high - 4 - 14) // 2 + 1
+    elif floor == SIZE:
+        high = DIGIT_H
+        rows = ((half - high) // 2 - 1, half + (half - high) // 2 + 1)
+    else:
+        high = min(DIGIT_H, (floor - 5) // 2 // 2 * 2)
+        rows = (1, floor - 1 - high)
     draw = ImageDraw.Draw(picture)
     text = f"{hour % 12 or 12:2d}{minute:02d}"                # 12-hour, like 9:05.
     for grow, fill in ((1, (0, 0, 0)), (0, (255, 255, 255))):
@@ -985,7 +1024,8 @@ def draw_clock(picture, hour, minute, weather=None, game=None, floor=SIZE):
     if game:
         draw_score(picture, game, small, line, tight)
     elif weather:
-        draw_weather(picture, weather, small, line, tight)
+        # The weather is one line, so it sits in the middle of the band.
+        draw_weather(picture, weather, small, None if line is None else line + 3, tight)
 
 
 @functools.lru_cache(maxsize=2)
