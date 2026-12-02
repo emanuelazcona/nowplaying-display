@@ -154,8 +154,7 @@ same spot:
 
 - While a game is on: the weather, then the live score with the quarter and clock (updated
   every 20 seconds).
-- Otherwise: the weather, then the last game's score with the date it was played, then the
-  next game with its opponent, date and tip-off time.
+- Otherwise: the weather, then the last game's score with the date it was played.
 
 The data is ESPN's public feeds, which need no account but are unofficial and could change.
 The season schedule is read every three hours, and the live scoreboard only from 20 minutes
@@ -192,7 +191,7 @@ marked RESTARTS make the program restart itself, and the panel goes dark for a f
 | `idle_clock` | 1 | 0 = dark panel when idle, 1 = clock over the recently shown covers. |
 | `idle_dog` | 1 | 0 = off, 1 = the dachshund digs out of an edge of the idle clock, trots along it and digs back in. |
 | `idle_weather` | 1 | 0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock. |
-| `idle_scores` | 1 | 0 = off, 1 = your team's live game, or its last and next games, on the clock, taking turns with the weather. |
+| `idle_scores` | 1 | 0 = off, 1 = your team's live game, or else its last game, on the clock, taking turns with the weather. |
 | `team` | "NYK" | The NBA team to follow, as three letters in quotes, like "NYK", "BOS" or "LAL". See Scores above. |
 | `poll_seconds` | 5 | 1 to 60. How often to ask Spotify what is playing. |
 | `idle_blank_seconds` | 300 | 10 and up. Idle (clock or dark panel) after this long with nothing playing. |

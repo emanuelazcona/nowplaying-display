@@ -191,8 +191,7 @@ assert np.season_games({"events": season["events"][:1]}, "NYK", when)[1].away is
 today = np.season_games({"events": [fixture("2026-12-03T00:30Z", "pre")]}, "NYK", 1796257800 - 3600)[1]
 assert today.day == "TODAY"
 
-games = [G("pre", None, None, "BOS", "7:30 PM", "NYK", "TODAY", False), G("pre", None, None, "CHI", "10:00 PM", "NYK", "12/25", True),
-         G("in", 101, 99, "BOS", "Q3 5:42", "NYK"), G("in", 88, 120, "UTA", "OT2 45.3", "NYK"),
+games = [G("in", 101, 99, "BOS", "Q3 5:42", "NYK"), G("in", 88, 120, "UTA", "OT2 45.3", "NYK"),
          G("post", 131, 128, "SAS", "F/OT", "MIN"), G("post", 99, 101, "WAS", "FINAL", "BKN"),
          G("post", 108, 132, "ATL", "NOV 29", "NYK", "NOV 29")]
 # Every team has ESPN's name for it and two colors, and no two share a name.
@@ -213,12 +212,12 @@ for game in games:
     across = [x for x in range(S) if any(max(with_it.getpixel((x, y))) > 100 for y in range(25, 39))]
     assert across[0] >= 1 and across[-1] <= S - 2 and abs((across[0] + across[-1]) / 2 - S / 2) <= 2, (game, across)
 # Both teams are named, visitors first, with an at sign between them.
-names = lambda game, scores: " ".join(text for text, _ in np.matchup(game, scores))
-assert names(games[6], True) == "ATL 132 @ NYK 108" and names(games[1], False) == "NYK @ CHI"
-assert names(games[0], False) == "BOS @ NYK" and np.text_width("NYK@CHI") == 29
+names = lambda game: " ".join(text for text, _ in np.matchup(game))
+assert names(games[-1]) == "ATL 132 @ NYK 108" and np.text_width("NYK@CHI") == 29
+assert names(G("post", 90, 80, "CHI", "FINAL", "NYK", "TODAY", True)) == "NYK 90 @ CHI 80"
 assert all(len(row) == 5 for row in np.AT_SIGN) and len(np.AT_SIGN) == 5
 # A game takes the spot when both are given.
-assert np.clock_picture(thumbs, nine, (72, "sun"), games[2]).tobytes() == np.clock_picture(thumbs, nine, None, games[2]).tobytes()
+assert np.clock_picture(thumbs, nine, (72, "sun"), games[0]).tobytes() == np.clock_picture(thumbs, nine, None, games[0]).tobytes()
 
 # Clock over the music: the same four-quarter face as the idle clock, squeezed
 # above whatever is along the bottom, with the weather or game never on a digit.

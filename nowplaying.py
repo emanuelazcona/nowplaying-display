@@ -122,7 +122,7 @@ GUIDE = {
     "idle_clock": "0 = dark panel when idle, 1 = clock over the recently shown covers.",
     "idle_dog": "0 = off, 1 = the dachshund digs out of an edge of the idle clock, trots along it and digs back in.",
     "idle_weather": "0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock.",
-    "idle_scores": "0 = off, 1 = your team's live game, or its last and next games, on the clock, taking turns with the weather.",
+    "idle_scores": "0 = off, 1 = your team's live game, or else its last game, on the clock, taking turns with the weather.",
     "team": "The NBA team to follow, as three letters in quotes, like \"NYK\", \"BOS\" or \"LAL\". The README lists them all.",
     "poll_seconds": "1 to 60. How often to ask Spotify what is playing.",
     "idle_blank_seconds": "10 and up. Idle (clock or dark panel) after this long with nothing playing.",
@@ -910,19 +910,16 @@ def season_games(data, team, now=None):
     return last, coming, tip
 
 
-def matchup(game, scores):
+def matchup(game):
     """Who played whom, the visitors first, as colored pieces of text:
-    ATL 132 @ NYK 108, or just ATL @ NYK. The side in front is brighter."""
+    ATL 132 @ NYK 108. The side in front has the brighter score."""
     game = Game(*game)
     white, dim = (255, 255, 255), (150, 150, 150)
     us = (game.team, TEAMS[game.team][1], game.ours, game.theirs)
     them = (game.rival, RIVAL_COLOR, game.theirs, game.ours)
     parts = []
     for name, color, points, other in ((us, them) if game.away else (them, us)):
-        parts.append((name, color))
-        if scores:
-            parts.append((str(points), white if points >= other else dim))
-        parts.append(("@", dim))
+        parts += [(name, color), (str(points), white if points >= other else dim), ("@", dim)]
     return parts[:-1]
 
 
@@ -930,29 +927,20 @@ def draw_score(picture, game, small, line=None, tight=False):
     """Put a game on the clock, where the weather goes: the top left quarter,
     or when small, two short lines whose first row is line (the middle of the
     panel if it is None). tight squeezes the big version into fewer rows. Both
-    teams are always named, the visitors first: ATL @ NYK."""
+    teams are always named. Only for a game under way or over: it has a score."""
     state, ours, theirs, rival, detail, team, day, away = Game(*game)
     _, team_color, team_line = TEAMS[team]
     draw = ImageDraw.Draw(picture)
     half = SIZE // 2
     white, dim = (255, 255, 255), (150, 150, 150)
-    when = f"{day} {detail}" if state == "pre" else detail
-    when_color = white if state == "pre" else LIVE_COLOR if state == "in" else dim
     if small:
-        # Two lines: who played whom, with the score if there is one, then
-        # the day and time, how far along it is, or when it was.
+        # Two lines: who played whom with the score, visitors first, then
+        # how far along it is or when it was.
         top = half - 6 if line is None else line
-        draw_parts(draw, matchup(game, state != "pre"), top)
-        draw_parts(draw, [(when, when_color)], top + 7)
+        draw_parts(draw, matchup(game), top)
+        draw_parts(draw, [(detail, LIVE_COLOR if state == "in" else dim)], top + 7)
         return
     first, apart, rule, last = (1, 8, 17, 19) if tight else (2, 9, 20, 23)
-    if state == "pre":
-        # To come: who and where, the day, and under the line the time.
-        draw_parts(draw, matchup(game, False), first + 1, 0, half)
-        draw_parts(draw, [(day, white)], first + apart + 1, 0, half)
-        draw.line((1, rule, half - 2, rule), fill=team_line)
-        draw_parts(draw, [(detail, team_color)], last, 0, half)
-        return
     # Two rows, name on the left and score on the right, ours first. The side
     # in front has the brighter score. Under a thin line, how far along it is.
     rows = [(team, ours, theirs, team_color), (rival, theirs, ours, RIVAL_COLOR)]
@@ -1235,13 +1223,14 @@ class Scores:
         self.live_at = 0.0      # and when that was last heard.
 
     def now(self):
-        """The games to show, in order: the live one alone, or the last one
-        and the next one. Empty if nothing is known or the news is too old."""
+        """The game to show: the one under way, or else the last one played.
+        None if nothing is known or the news is too old. (The next game is
+        only kept to know when to start following the live scoreboard.)"""
         if self.live and time.monotonic() - self.live_at < 300:
-            return (self.live,)
+            return self.live
         if self.season_ok is None or time.monotonic() - self.season_ok > SCORES_STALE:
-            return ()
-        return tuple(game for game in (self.last, self.coming) if game)
+            return None
+        return self.last
 
     def fetch(self, url):
         answer = self.net.get(url, timeout=NET_TIMEOUT)
@@ -1490,14 +1479,16 @@ def main():
 
     def extras():
         """What goes beside the clock right now, as (weather, game): one of
-        them is None. They take turns: the weather, then the live game, or
-        the weather, then the last game, then the next one."""
-        cards = []
-        if values["idle_weather"] and poller.weather.now():
-            cards.append((poller.weather.now(), None))
-        if values["idle_scores"]:
-            cards += [(None, game) for game in poller.scores.now()]
-        return cards[int(now / TURN_SECONDS) % len(cards)] if cards else (None, None)
+        them is None. When both are known they take turns: the weather, then
+        the game (the live one, or else the last one played)."""
+        weather = poller.weather.now() if values["idle_weather"] else None
+        game = poller.scores.now() if values["idle_scores"] else None
+        if weather and game:
+            if int(now / TURN_SECONDS) % 2:
+                weather = None
+            else:
+                game = None
+        return weather, game
 
     def forget_pictures():
         nonlocal disc_source, last_drawn, still, idle_base
