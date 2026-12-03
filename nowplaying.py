@@ -16,7 +16,7 @@ Two looks, switched with "spinning_disc" in settings.json:
 
 Extras, each with its own switch in settings.json: a progress line that fills
 as the track plays, and when idle a clock over the recently shown covers, with
-the weather outside and today's basketball score taking turns.
+the weather outside, today's basketball score and a savings fund taking turns.
 """
 
 import calendar
@@ -65,6 +65,7 @@ DEFAULT_SETTINGS = {
     "idle_weather": 1,
     "idle_scores": 1,
     "team": "NYK",
+    "fund_url": "",
     # Timing: applied instantly.
     "poll_seconds": 5,
     "idle_blank_seconds": 300,
@@ -124,6 +125,7 @@ GUIDE = {
     "idle_weather": "0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock.",
     "idle_scores": "0 = off, 1 = your team's live game, or else its last game, on the clock, taking turns with the weather.",
     "team": "The NBA team to follow, as three letters in quotes, like \"NYK\", \"BOS\" or \"LAL\". The README lists them all.",
+    "fund_url": "Private web address, in quotes, of a savings fund to show on the clock, taking turns with the weather and score. \"\" = off. Never shown in the log.",
     "poll_seconds": "1 to 60. How often to ask Spotify what is playing.",
     "idle_blank_seconds": "10 and up. Idle (clock or dark panel) after this long with nothing playing.",
     "pwm_bits": "1 to 11. Color depth. Higher = smoother shading, slower redraw. RESTARTS.",
@@ -190,7 +192,10 @@ NET_TIMEOUT = 60         # Seconds to wait on the weather and scores. A busy Pi 
 RIVAL_COLOR = (175, 185, 205)
 LIVE_COLOR = (255, 60, 50)
 SCORES_STALE = 12 * 3600 # Last and next game older than this are not shown.
-TURN_SECONDS = 8         # How long the weather and the score each stay up.
+TURN_SECONDS = 8         # How long the weather, the score and the fund each stay up.
+FUND_SECONDS = 60        # How often to ask for the savings fund.
+FUND_MAX = 99999         # The most dollars the fund card has room for.
+FUND_COLOR = (255, 185, 60)
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 NOW_PLAYING_URL = (
     "https://api.spotify.com/v1/me/player/currently-playing?additional_types=episode"
@@ -260,6 +265,13 @@ class Settings:
             else:
                 log(f"settings.json: team must be one of {' '.join(sorted(TEAMS))}, "
                     f"keeping {values['team']}")
+        if "fund_url" in loaded:
+            url = loaded["fund_url"]
+            # The address is private, so it is never part of a log line.
+            if isinstance(url, str) and (not url.strip() or url.strip().startswith("https://")):
+                values["fund_url"] = url.strip()
+            else:
+                log("settings.json: fund_url must be an https address in quotes, keeping the old one")
         return values
 
     def _write(self):
@@ -799,7 +811,7 @@ LETTERS = {
     "S": "34216", "T": "72222", "U": "55557", "V": "55552", "W": "55775", "X": "55255",
     "Y": "55222", "Z": "71247", "0": "75557", "1": "26227", "2": "61247", "3": "61216",
     "4": "55711", "5": "74616", "6": "34652", "7": "71222", "8": "25252", "9": "25316",
-    " ": "00000", ".": "00002", ":": "02020", "/": "11244", "-": "00700",
+    "$": "76372", "%": "51245", " ": "00000", ".": "00002", ":": "02020", "/": "11244", "-": "00700",
 }
 
 
@@ -968,26 +980,99 @@ def draw_score(picture, game, small, line=None, tight=False):
     draw_text(draw, detail, x, last, color)
 
 
-def clock_picture(history, now, weather=None, game=None):
-    """The idle clock: the time on the recent covers, with today's game if
-    one is given, or else the weather if it is known."""
+def read_fund(data):
+    """The fund's answer, {"saved": 450, "goal": 3000}, as whole dollars (saved, goal)."""
+    return (max(0, min(FUND_MAX, round(float(data["saved"])))),
+            max(1, min(FUND_MAX, round(float(data["goal"])))))
+
+
+# The fund's dachshund: tail end, one column of body, head end. It comes from
+# fund_dog.json, the same file the website draws it from, so both match.
+with open(os.path.join(HERE, "fund_dog.json")) as f:
+    FUND_DOG = json.load(f)
+LONG_TAIL, LONG_BODY, LONG_HEAD = FUND_DOG["tail"], FUND_DOG["body"], FUND_DOG["head"]
+LONG_COLORS = {key: tuple(bytes.fromhex(value[1:])) for key, value in FUND_DOG["colors"].items()}
+LONG_MIN = len(LONG_TAIL[0]) + len(LONG_HEAD[0])     # Its length with nothing saved.
+LONG_ORBIT = 13.5        # How far from the middle of the ring its body is.
+
+
+def long_dog(part, room):
+    """The dachshund facing right, stretched to fill part (0 to 1) of room pixels."""
+    body = round(part * (room - LONG_MIN))
+    return pixels([tail + back * body + head for tail, back, head
+                   in zip(LONG_TAIL, LONG_BODY, LONG_HEAD)], LONG_COLORS)
+
+
+@functools.lru_cache(maxsize=2)
+def round_dog(part):
+    """The stretched dachshund bent clockwise round the top left quarter's ring
+    from 12 o'clock, paws on the rim, as a see-through sheet."""
+    half = SIZE // 2
+    middle = (half - 1) / 2
+    strip = long_dog(part, int(math.tau * LONG_ORBIT))
+    sheet = Image.new("RGBA", (half, half), (0, 0, 0, 0))
+    for y in range(half):
+        for x in range(half):
+            row = strip.height - 1 - math.floor(half / 2 - math.hypot(x - middle, y - middle))
+            column = int(math.atan2(x - middle, middle - y) % math.tau * LONG_ORBIT)
+            if 0 <= row < strip.height and column < strip.width:
+                sheet.putpixel((x, y), strip.getpixel((column, row)))
+    return sheet
+
+
+def draw_fund(picture, fund, small, line=None, tight=False):
+    """Put the savings fund, (saved, goal), where the weather goes: a dachshund
+    that stretches toward the goal. It curls round a ring in the top left
+    quarter, or is straight under the amounts there when tight. When small it
+    is straight across the middle, under amounts whose row is line."""
+    saved, goal = fund
+    part = min(1.0, saved / goal)
+    draw = ImageDraw.Draw(picture)
+    half = SIZE // 2
+    white, dim, unlit = (255, 255, 255), (150, 150, 150), (70, 60, 40)
+
+    def straight(left, top, room):          # The dog, and a faint track to the goal.
+        draw.rectangle((left, top + 1, left + room, top + 4), fill=(0, 0, 0))
+        draw.rectangle((left, top + 2, left + room - 1, top + 3), fill=unlit)
+        dog = outlined(long_dog(part, room))
+        picture.paste(dog, (left - 1, top - 1), dog)
+
+    if small:
+        top = half - 6 if line is None else line
+        draw_parts(draw, [(f"${saved}", FUND_COLOR), ("/", dim), (f"${goal}", white)], top)
+        straight(8, top + 7, SIZE - 16)
+    elif tight:
+        draw_parts(draw, [(f"${saved}", FUND_COLOR)], 2, 0, half)
+        draw_parts(draw, [(f"/${goal}", dim)], 9, 0, half)
+        straight(2, 17, half - 4)
+    else:
+        draw.ellipse((0, 0, half - 1, half - 1), fill=(0, 0, 0))
+        draw.ellipse((1, 1, half - 2, half - 2), outline=unlit, width=2)
+        picture.paste(round_dog(part), (0, 0), round_dog(part))
+        draw_parts(draw, [(f"${saved}", FUND_COLOR)], 10, 0, half)
+        draw_parts(draw, [(f"{int(part * 100)}%", white)], 17, 0, half)
+
+
+def clock_picture(history, now, weather=None, game=None, fund=None):
+    """The idle clock: the time on the recent covers, with today's game, the
+    weather or the savings fund beside it, whichever is given."""
     picture = Image.new("RGB", (SIZE, SIZE))
     if history:
         for i in range(GRID * GRID):      # Fewer covers than tiles: repeat them.
             picture.paste(history[i % len(history)], (i % GRID * TILE, i // GRID * TILE))
         picture = ImageEnhance.Brightness(picture).enhance(CLOCK_DIM)
-    draw_clock(picture, now.tm_hour, now.tm_min, weather, game)
+    draw_clock(picture, now.tm_hour, now.tm_min, weather, game, fund)
     return picture
 
 
-def draw_clock(picture, hour, minute, weather=None, game=None, floor=SIZE):
+def draw_clock(picture, hour, minute, weather=None, game=None, fund=None, floor=SIZE):
     """The clock face: four big outlined digits, one per quarter of the panel,
-    hours over minutes, like 9 over 38. The game or the weather goes in the top
+    hours over minutes, like 9 over 38. The game, weather or fund goes in the top
     left quarter. At 10, 11 and 12 o'clock the hour needs that quarter, so the
     digits are shorter and it goes in the band between the two rows instead.
     floor is the first row to leave clear at the bottom: the whole face is
     squeezed to fit above it."""
-    small = bool(weather or game) and (hour % 12 or 12) >= 10
+    small = bool(weather or game or fund) and (hour % 12 or 12) >= 10
     half = SIZE // 2
     line = None
     if small:
@@ -1014,14 +1099,16 @@ def draw_clock(picture, hour, minute, weather=None, game=None, floor=SIZE):
     elif weather:
         # The weather is one line, so it sits in the middle of the band.
         draw_weather(picture, weather, small, None if line is None else line + 3, tight)
+    elif fund:
+        draw_fund(picture, fund, small, line, tight)
 
 
 @functools.lru_cache(maxsize=2)
-def playing_sheet(hour, minute, weather, game, floor):
+def playing_sheet(hour, minute, weather, game, fund, floor):
     """A see-through dark sheet to lay over the cover while music plays, with
     the same clock face as the idle clock on it, kept above the row floor."""
     sheet = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, round(255 * (1 - PLAYING_DIM))))
-    draw_clock(sheet, hour, minute, weather, game, floor)
+    draw_clock(sheet, hour, minute, weather, game, fund, floor)
     return sheet
 
 
@@ -1275,6 +1362,33 @@ class Scores:
             log(f"Scores not available, will try again later: {err!r}")
 
 
+class Fund:
+    """The savings fund, read now and then from the private fund_url."""
+
+    def __init__(self):
+        self.net = requests.Session()      # Keeps connections open between lookups.
+        self.url = None         # The address this was looked up at.
+        self.tried_at = None    # When it was last asked for.
+        self.found = None       # (saved, goal) in dollars. The last answer stays good.
+
+    def refresh(self, url):
+        """Look it up if it is time to. A failure is logged and tried again
+        later. Errors can hold the private address, so only their kind is logged."""
+        if url != self.url:                 # The setting changed: start over.
+            self.__init__()
+            self.url = url
+        now = time.monotonic()
+        if not url or (self.tried_at is not None and now - self.tried_at < FUND_SECONDS):
+            return
+        self.tried_at = now
+        try:
+            answer = self.net.get(url, timeout=NET_TIMEOUT)
+            answer.raise_for_status()
+            self.found = read_fund(answer.json())
+        except (requests.RequestException, KeyError, ValueError, TypeError, OverflowError) as err:
+            log(f"Fund not available, will try again later: {type(err).__name__}")
+
+
 class Poller(threading.Thread):
     """Asks Spotify what is playing, in the background, so the picture on the
     panel never has to wait for the network."""
@@ -1297,6 +1411,7 @@ class Poller(threading.Thread):
         self.changed_at = time.monotonic()   # The last play, pause, skip or seek.
         self.weather = Weather()
         self.scores = Scores()
+        self.fund = Fund()
 
     def fraction(self):
         """How far through the current item playback is, 0 to 1. None if unknown."""
@@ -1319,7 +1434,7 @@ class Poller(threading.Thread):
             self.cover = None
 
     def lookups(self):
-        """The weather and the scores, in a thread of their own. They can be
+        """The weather, the scores and the fund, in a thread of their own. They can be
         very slow on a busy Pi, and must never hold up asking Spotify what is
         playing. They are only wanted while a clock can be on the panel."""
         while True:
@@ -1330,8 +1445,9 @@ class Poller(threading.Thread):
                         self.weather.refresh()
                     if values["idle_scores"]:
                         self.scores.refresh(values["team"])
+                    self.fund.refresh(values["fund_url"])
             except Exception as err:    # Keep going whatever happens.
-                log(f"Unexpected problem with the weather or scores: {err!r}")
+                log(f"Unexpected problem with the weather, scores or fund: {type(err).__name__}")
             time.sleep(5)
 
     def run(self):
@@ -1432,7 +1548,9 @@ def make_matrix(values):
 
 
 def describe(values, keys=None):
-    return ", ".join(f"{k}={values[k]}" for k in values if keys is None or k in keys)
+    # fund_url is private, and the log is not.
+    return ", ".join(f"{k}={'(hidden)' if k == 'fund_url' and values[k] else values[k]}"
+                     for k in values if keys is None or k in keys)
 
 
 def main():
@@ -1478,17 +1596,14 @@ def main():
         canvas = matrix.SwapOnVSync(canvas)
 
     def extras():
-        """What goes beside the clock right now, as (weather, game): one of
-        them is None. When both are known they take turns: the weather, then
-        the game (the live one, or else the last one played)."""
-        weather = poller.weather.now() if values["idle_weather"] else None
-        game = poller.scores.now() if values["idle_scores"] else None
-        if weather and game:
-            if int(now / TURN_SECONDS) % 2:
-                weather = None
-            else:
-                game = None
-        return weather, game
+        """What goes beside the clock right now, as (weather, game, fund): at
+        most one is not None. Those that are known take turns in that order."""
+        cards = [poller.weather.now() if values["idle_weather"] else None,
+                 poller.scores.now() if values["idle_scores"] else None,
+                 poller.fund.found if values["fund_url"] else None]
+        known = [i for i, card in enumerate(cards) if card]
+        turn = known[int(now / TURN_SECONDS) % len(known)] if known else None
+        return tuple(card if i == turn else None for i, card in enumerate(cards))
 
     def forget_pictures():
         nonlocal disc_source, last_drawn, still, idle_base
@@ -1559,12 +1674,12 @@ def main():
             else:
                 dog_act = None
             clock = time.localtime()
-            weather, game = extras()
-            face = (clock.tm_hour, clock.tm_min, weather, game)
+            beside = extras()
+            face = (clock.tm_hour, clock.tm_min) + beside
             key = ("clock", face, pose)
             if key != last_drawn:
                 if idle_base is None or idle_base[0] != face:
-                    idle_base = (face, clock_picture(poller.history, clock, weather, game))
+                    idle_base = (face, clock_picture(poller.history, clock, *beside))
                 picture = idle_base[1]
                 if pose is not None:
                     picture = picture.copy()
@@ -1582,8 +1697,8 @@ def main():
             step = int(now * DOG_PACE) % 2 if is_playing else 0
 
         # With playing_clock on, once the music has played without interruption
-        # for a while, the clock lies over the cover (with the weather or the
-        # game) and the progress is a bar along the bottom in both looks.
+        # for a while, the clock lies over the cover (with the weather, game
+        # or fund) and the progress is a bar along the bottom in both looks.
         face = None
         steady = is_playing and now - poller.changed_at >= values["playing_clock_seconds"]
         if values["playing_clock"] and steady:

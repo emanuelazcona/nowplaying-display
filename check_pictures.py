@@ -219,16 +219,50 @@ assert all(len(row) == 5 for row in np.AT_SIGN) and len(np.AT_SIGN) == 5
 # A game takes the spot when both are given.
 assert np.clock_picture(thumbs, nine, (72, "sun"), games[0]).tobytes() == np.clock_picture(thumbs, nine, None, games[0]).tobytes()
 
+# The savings fund: the answer is read safely, and the card stays in its place.
+assert np.read_fund({"saved": 450.4, "goal": 3000}) == (450, 3000)
+assert np.read_fund({"saved": -5, "goal": 0}) == (0, 1) and np.read_fund({"saved": 1e9, "goal": 1})[0] == np.FUND_MAX
+for bad in (None, {}, {"saved": "x", "goal": 1}, {"saved": float("nan"), "goal": 1}):
+    try:
+        np.read_fund(bad)
+        raise SystemExit(f"read_fund took {bad!r}")
+    except (KeyError, ValueError, TypeError):
+        pass
+assert "secret" not in np.describe({"fund_url": "https://secret"})
+funds = [(0, 3000), (1, 3000), (450, 3000), (3000, 3000), (99999, 99999)]
+for fund in funds:
+    plain, with_it = np.clock_picture(thumbs, nine), np.clock_picture(thumbs, nine, None, None, fund)
+    differ = ImageChops.difference(plain, with_it).getbbox()
+    assert differ and differ[2] <= S // 2 and differ[3] <= S // 2, (fund, differ)
+    with_it = np.clock_picture(thumbs, ten, None, None, fund)
+    lit = [any(max(with_it.getpixel((x, y))) > 100 for x in range(S)) for y in range(S)]
+    assert lit[26] and lit[30] and not any(lit[23:26]) and not any(lit[31:33]), (fund, lit[22:42])
+# The dachshund gets longer with every bit saved, in all three places, and stays whole.
+assert all(len({len(row) for row in rows}) == 1 and len(rows) == 5
+           for rows in (np.LONG_TAIL, np.LONG_BODY, np.LONG_HEAD))
+assert set("".join(np.LONG_TAIL + np.LONG_BODY + np.LONG_HEAD)) - {"."} <= set(np.LONG_COLORS)
+assert np.LONG_COLORS["C"] == cream
+for room in (28, 48, int(np.math.tau * np.LONG_ORBIT)):
+    assert np.long_dog(0, room).width == np.LONG_MIN and np.long_dog(1, room).width == room
+for hour, floor in ((9, S), (10, S), (9, S - np.DOG.height - 1)):
+    lengths = [sum(p == cream for p in np.with_sheet(Image.new("RGB", (S, S)), np.playing_sheet(
+        hour, 38, None, None, (saved, 3000), floor)).getdata()) for saved in (0, 750, 1500, 3000)]
+    assert lengths == sorted(set(lengths)), (hour, floor, lengths)
+# It curls clockwise from the top: at a quarter it is on the right, not the left.
+quarter = np.round_dog(0.25)
+assert quarter.getpixel((25, 6))[3] and not quarter.getpixel((6, 25))[3]
+
 # Clock over the music: the same four-quarter face as the idle clock, squeezed
 # above whatever is along the bottom, with the weather or game never on a digit.
 black = Image.new("RGB", (S, S))
 floors = (S, S - np.BAR - 2, S - np.DOG.height - 1)
-assert np.with_sheet(black, np.playing_sheet(9, 38, None, None, S)).getbbox() == np.clock_picture([], nine).getbbox()
+assert np.with_sheet(black, np.playing_sheet(9, 38, None, None, None, S)).getbbox() == np.clock_picture([], nine).getbbox()
 for floor in floors:
     for hour in range(24):
-        bare = np.with_sheet(black, np.playing_sheet(hour, 38, None, None, floor))
+        bare = np.with_sheet(black, np.playing_sheet(hour, 38, None, None, None, floor))
         digits = sum(1 for p in bare.getdata() if p == (255, 255, 255))
-        for extra in [((72, "partly"), None), ((-12, "thunder"), None)] + [(None, game) for game in games]:
+        for extra in ([((72, "partly"), None, None), ((-12, "thunder"), None, None)]
+                      + [(None, game, None) for game in games] + [(None, None, fund) for fund in funds]):
             over = np.with_sheet(black, np.playing_sheet(hour, 38, *extra, floor))
             lit = [any(max(over.getpixel((x, y))) > 100 for x in range(S)) for y in range(S)]
             assert not any(lit[floor:]), (floor, hour, extra)
@@ -243,7 +277,7 @@ for floor in floors:
                 rows = [y for y in range(S) if lit[y]]
                 gaps = [y for y in range(rows[0], rows[-1]) if not lit[y]]
                 assert len(gaps) >= 2 and gaps[0] < gaps[-1], (floor, hour, extra, gaps)
-dimmed = np.with_sheet(styled, np.playing_sheet(9, 38, None, None, S - np.DOG.height - 1))
+dimmed = np.with_sheet(styled, np.playing_sheet(9, 38, None, None, None, S - np.DOG.height - 1))
 assert dimmed.getpixel((0, S - 1)) < styled.getpixel((0, S - 1))
 barred = np.with_bar(dimmed, 40, 0)
 assert barred.getpixel((0, S - np.DOG.height + 5)) == (255, 255, 255) and cream in barred.getdata()
@@ -257,6 +291,9 @@ if sys.argv[1:] == ["preview"]:
     ten = time.struct_time((2026, 1, 1, 22, 38, 0, 0, 1, 0))
     shots = [np.clock_picture(thumbs, now, (72, "partly")), np.clock_picture(thumbs, one, (-5, "snow")),
              np.clock_picture(thumbs, ten, (72, "rain")), np.clock_picture(thumbs, ten, (104, "sun")),
+             np.clock_picture(thumbs, now, None, None, (450, 3000)), np.clock_picture(thumbs, ten, None, None, (450, 3000)),
+             *[np.clock_picture(thumbs, at, None, None, (saved, 3000)) for saved in (0, 2000, 3000) for at in (now, ten)],
+             np.with_bar(np.with_sheet(styled, np.playing_sheet(9, 38, None, None, (450, 3000), S - np.DOG.height - 1)), 40, 0),
              np.with_bar(styled, 50, 0, True), np.with_bar(styled, 50, None, True),
              np.with_ring(base, 200, 1, True),
              np.with_bar(styled, 4, 1), np.with_bar(styled, 40, 0), *dogs,

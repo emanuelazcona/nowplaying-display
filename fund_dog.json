@@ -1,0 +1,14 @@
+{
+  "about": "The savings fund's dachshund, the one source for every place it is drawn. Each letter is one pixel, '.' is see-through. Drawn facing right as tail + body repeated + head. The body column repeats so the dog fills saved/goal of the track, and with nothing saved it is only tail and head. On a ring it curls clockwise from 12 o'clock, paws toward the outside. A bigger screen draws the same pixels larger, with sharp edges.",
+  "colors": {
+    "C": "#f5cd82",
+    "E": "#cd8c3c",
+    "W": "#ffeec8",
+    "R": "#aa1928",
+    "K": "#000000",
+    "N": "#2d140a"
+  },
+  "tail": ["C..", "CCC", ".CC", ".CC", ".W."],
+  "body": [".", "C", "C", "W", "."],
+  "head": ["..ECC.", "CREKCN", "CREC..", "WCW...", ".W...."]
+}

@@ -76,7 +76,7 @@ git clone <this repo's address>
 cd nowplaying-display
 cp pi.conf.example pi.conf        # then edit it: PI=your-user@your-pi.local
 source pi.conf
-scp nowplaying.py spotify_auth.py test_panel.py nowplaying.service "$PI:nowplaying/"
+scp nowplaying.py spotify_auth.py test_panel.py fund_dog.json nowplaying.service "$PI:nowplaying/"
 ```
 
 ### 5. Test the panel (on the Pi)
@@ -119,6 +119,8 @@ the network, and you can no longer log in to undo it.
   Install it on the Pi with
   `sed "s/YOUR_USER/$USER/g" nowplaying.service | sudo tee /etc/systemd/system/nowplaying.service`.
 - `settings.example.json`: an example of the Pi's `settings.json`, for reference.
+- `fund_dog.json`: the savings fund's dachshund (pixels, colors, how it stretches). Kept as its
+  own file so another screen, such as a website, can draw the very same dog.
 - `check_pictures.py`: checks the drawing code without a panel (`python3 check_pictures.py`);
   add `preview` to also write `preview.png` to look at. Needs Pillow.
 - `deploy.sh`, `logs.sh`: deploy to the Pi and read its log.
@@ -132,10 +134,10 @@ Some files are never in git. On the Pi, in the `nowplaying` folder in the user's
 ## Deploy
 ```bash
 cp pi.conf.example pi.conf   # once, then edit it: PI=your-user@your-pi.local
-./deploy.sh   # copy the .py files to the Pi, restart the service, show the last 20 log lines
+./deploy.sh   # copy the program files to the Pi, restart the service, show the last 20 log lines
 ./logs.sh     # follow the log; Ctrl+C stops watching
 ```
-`deploy.sh` copies only `nowplaying.py`, `spotify_auth.py` and `test_panel.py`. It never
+`deploy.sh` copies only `nowplaying.py`, `spotify_auth.py`, `test_panel.py` and `fund_dog.json`. It never
 copies or overwrites `config.json` or `settings.json`. It does not install the unit file.
 
 Without an SSH key on the Pi, each script asks for the Pi password once per connection
@@ -166,6 +168,14 @@ is `"NYK"`. The card uses that team's colors. The choices are:
 `ATL` `BOS` `BKN` `CHA` `CHI` `CLE` `DAL` `DEN` `DET` `GSW` `HOU` `IND` `LAC` `LAL` `MEM`
 `MIA` `MIL` `MIN` `NOP` `NYK` `OKC` `ORL` `PHI` `PHX` `POR` `SAC` `SAS` `TOR` `UTA` `WAS`
 
+## Savings fund
+The clock can also show how much you have saved toward a goal, as a third card after the
+weather and the score: a dachshund that stretches toward the goal, curled into a ring or
+straight where there is less room. Set `fund_url`
+to an https address that answers with `{"saved": 450, "goal": 3000}`. The Pi asks for it
+once a minute. Treat the address as a secret: it stays in `settings.json` on the Pi, and
+the program never writes it to the log.
+
 ## Settings
 All settings are in `settings.json` on the Pi. Edit it while the program runs
 (`nano ~/nowplaying/settings.json`); changes apply within a second or two. The settings
@@ -193,6 +203,7 @@ marked RESTARTS make the program restart itself, and the panel goes dark for a f
 | `idle_weather` | 1 | 0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock. |
 | `idle_scores` | 1 | 0 = off, 1 = your team's live game, or else its last game, on the clock, taking turns with the weather. |
 | `team` | "NYK" | The NBA team to follow, as three letters in quotes, like "NYK", "BOS" or "LAL". See Scores above. |
+| `fund_url` | "" | Private web address, in quotes, of a savings fund to show on the clock, taking turns with the weather and score. "" = off. Never shown in the log. |
 | `poll_seconds` | 5 | 1 to 60. How often to ask Spotify what is playing. |
 | `idle_blank_seconds` | 300 | 10 and up. Idle (clock or dark panel) after this long with nothing playing. |
 | `pwm_bits` | 8 | 1 to 11. Color depth. Higher = smoother shading, slower redraw. RESTARTS. |
