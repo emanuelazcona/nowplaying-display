@@ -196,6 +196,7 @@ TURN_SECONDS = 8         # How long the weather, the score and the fund each sta
 FUND_SECONDS = 60        # How often to ask for the savings fund.
 FUND_MAX = 99999         # The most dollars the fund card has room for.
 FUND_COLOR = (255, 185, 60)
+PAN_SECONDS = 1.0        # How long the fund's text takes to slide to the last deposit.
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 NOW_PLAYING_URL = (
     "https://api.spotify.com/v1/me/player/currently-playing?additional_types=episode"
@@ -811,7 +812,7 @@ LETTERS = {
     "S": "34216", "T": "72222", "U": "55557", "V": "55552", "W": "55775", "X": "55255",
     "Y": "55222", "Z": "71247", "0": "75557", "1": "26227", "2": "61247", "3": "61216",
     "4": "55711", "5": "74616", "6": "34652", "7": "71222", "8": "25252", "9": "25316",
-    "$": "76372", "%": "51245", " ": "00000", ".": "00002", ":": "02020", "/": "11244", "-": "00700",
+    "$": "76372", "%": "51245", " ": "00000", ".": "00002", ":": "02020", "/": "11244", "-": "00700", "+": "02720",
 }
 
 
@@ -981,9 +982,18 @@ def draw_score(picture, game, small, line=None, tight=False):
 
 
 def read_fund(data):
-    """The fund's answer, {"saved": 450, "goal": 3000}, as whole dollars (saved, goal)."""
-    return (max(0, min(FUND_MAX, round(float(data["saved"])))),
-            max(1, min(FUND_MAX, round(float(data["goal"])))))
+    """The fund's answer, {"saved": 450, "goal": 3000}, as whole dollars (saved,
+    goal, last). last is the latest deposit as (dollars, "DEC 2"), from the
+    optional "last_amount" and "last_date": "2026-12-02", or None."""
+    saved = max(0, min(FUND_MAX, round(float(data["saved"]))))
+    goal = max(1, min(FUND_MAX, round(float(data["goal"]))))
+    try:
+        amount = round(float(data["last_amount"]))
+        day = time.strptime(data["last_date"], "%Y-%m-%d")
+        last = (amount, time.strftime("%b", day).upper() + f" {day.tm_mday}") if 0 < amount <= FUND_MAX else None
+    except (KeyError, ValueError, TypeError, OverflowError):
+        last = None     # No deposit yet, or a bad one: only the first slide.
+    return saved, goal, last
 
 
 # The fund's dachshund: tail end, one column of body, head end, from
@@ -1020,12 +1030,28 @@ def round_dog(part):
     return sheet
 
 
+def slide_text(picture, first, second, top, bottom, pan, left=0, right=SIZE):
+    """Lines of small text, [(row, parts), ...], that scroll up from first to
+    second as pan goes from 0 to 1, seen only in the rows top to bottom.
+    Each line is centered between left and right."""
+    high = bottom - top + 1
+    sheet = Image.new("RGBA", (SIZE, 2 * high))
+    draw = ImageDraw.Draw(sheet)
+    for shift, lines in ((-top, first), (high - top, second)):
+        for row, parts in lines:
+            draw_parts(draw, parts, row + shift, left, right)
+    window = sheet.crop((0, round(pan * high), SIZE, round(pan * high) + high))
+    picture.paste(window, (0, top), window)
+
+
 def draw_fund(picture, fund, small, line=None, tight=False):
-    """Put the savings fund, (saved, goal), where the weather goes: a dachshund
-    that stretches toward the goal. It curls round a ring in the top left
-    quarter, or is straight under the amounts there when tight. When small it
-    is straight across the middle, under amounts whose row is line."""
-    saved, goal = fund
+    """Put the savings fund, (saved, goal, last, pan), where the weather goes: a
+    dachshund that stretches toward the goal. It curls round a ring in the top
+    left quarter, or is straight under the amounts there when tight. When
+    small it is straight across the middle, under amounts whose row is line.
+    With a last deposit, (dollars, "DEC 2"), the amounts slide up to it as pan
+    goes from 0 to 1. last and pan may be left out."""
+    saved, goal, last, pan = (tuple(fund) + (None, 0.0))[:4]
     part = min(1.0, saved / goal)
     draw = ImageDraw.Draw(picture)
     half = SIZE // 2
@@ -1037,20 +1063,24 @@ def draw_fund(picture, fund, small, line=None, tight=False):
         dog = outlined(long_dog(part, room))
         picture.paste(dog, (left - 1, top - 1), dog)
 
+    # The second slide: the latest deposit and its day, in the same rows.
+    plus = [(f"+${last[0]}", FUND_COLOR)] if last else []
+    when = [(last[1], white)] if last else []
     if small:
         top = half - 6 if line is None else line
-        draw_parts(draw, [(f"${saved}", FUND_COLOR), ("/", dim), (f"${goal}", white)], top)
+        slide_text(picture, [(top, [(f"${saved}", FUND_COLOR), ("/", dim), (f"${goal}", white)])],
+                   [(top, plus + when)], top - 1, top + 5, pan)
         straight(8, top + 7, SIZE - 16)
     elif tight:
-        draw_parts(draw, [(f"${saved}", FUND_COLOR)], 2, 0, half)
-        draw_parts(draw, [(f"/${goal}", dim)], 9, 0, half)
+        slide_text(picture, [(2, [(f"${saved}", FUND_COLOR)]), (9, [(f"/${goal}", dim)])],
+                   [(2, plus), (9, when)], 1, 15, pan, 0, half)
         straight(2, 17, half - 4)
     else:
         draw.ellipse((0, 0, half - 1, half - 1), fill=(0, 0, 0))
         draw.ellipse((1, 1, half - 2, half - 2), outline=unlit, width=2)
         picture.paste(round_dog(part), (0, 0), round_dog(part))
-        draw_parts(draw, [(f"${saved}", FUND_COLOR)], 10, 0, half)
-        draw_parts(draw, [(f"{int(part * 100)}%", white)], 17, 0, half)
+        slide_text(picture, [(10, [(f"${saved}", FUND_COLOR)]), (17, [(f"{int(part * 100)}%", white)])],
+                   [(10, plus), (17, when)], 9, 23, pan, 0, half)
 
 
 def clock_picture(history, now, weather=None, game=None, fund=None):
@@ -1597,12 +1627,23 @@ def main():
 
     def extras():
         """What goes beside the clock right now, as (weather, game, fund): at
-        most one is not None. Those that are known take turns in that order."""
+        most one is not None. Those that are known take turns in that order.
+        The fund takes two turns when it has a last deposit: its amounts, then
+        the deposit, sliding in over the first PAN_SECONDS of that turn."""
+        fund = poller.fund.found if values["fund_url"] else None
         cards = [poller.weather.now() if values["idle_weather"] else None,
                  poller.scores.now() if values["idle_scores"] else None,
-                 poller.fund.found if values["fund_url"] else None]
-        known = [i for i, card in enumerate(cards) if card]
-        turn = known[int(now / TURN_SECONDS) % len(known)] if known else None
+                 fund and fund + (0.0,)]
+        turns = [(i, 0) for i, card in enumerate(cards) if card]
+        if fund and fund[2]:
+            turns.append((2, 1))
+        if not turns:
+            return None, None, None
+        turn, second = turns[int(now / TURN_SECONDS) % len(turns)]
+        if second:
+            # Eased, in tenths, so only a few new pictures are drawn.
+            t = min(1.0, now % TURN_SECONDS / PAN_SECONDS)
+            cards[2] = fund + (round(5 - 5 * math.cos(math.pi * t)) / 10,)
         return tuple(card if i == turn else None for i, card in enumerate(cards))
 
     def forget_pictures():
@@ -1686,7 +1727,8 @@ def main():
                     picture.paste(dog_sheet(pose), (0, 0), dog_sheet(pose))
                 show(picture)
                 last_drawn = key
-            poller.arrived.wait(0.1 if pose is not None else 0.2)
+            sliding = beside[2] is not None and 0 < beside[2][3] < 1
+            poller.arrived.wait(0.1 if pose is not None or sliding else 0.2)
             continue
 
         fraction = poller.fraction() if values["progress_line"] else None

@@ -223,23 +223,38 @@ assert all(len(row) == 5 for row in np.AT_SIGN) and len(np.AT_SIGN) == 5
 assert np.clock_picture(thumbs, nine, (72, "sun"), games[0]).tobytes() == np.clock_picture(thumbs, nine, None, games[0]).tobytes()
 
 # The savings fund: the answer is read safely, and the card stays in its place.
-assert np.read_fund({"saved": 450.4, "goal": 3000}) == (450, 3000)
-assert np.read_fund({"saved": -5, "goal": 0}) == (0, 1) and np.read_fund({"saved": 1e9, "goal": 1})[0] == np.FUND_MAX
+assert np.read_fund({"saved": 450.4, "goal": 3000}) == (450, 3000, None)
+assert np.read_fund({"saved": -5, "goal": 0})[:2] == (0, 1) and np.read_fund({"saved": 1e9, "goal": 1})[0] == np.FUND_MAX
 for bad in (None, {}, {"saved": "x", "goal": 1}, {"saved": float("nan"), "goal": 1}):
     try:
         np.read_fund(bad)
         raise SystemExit(f"read_fund took {bad!r}")
     except (KeyError, ValueError, TypeError):
         pass
+# The last deposit is optional, and a bad one only drops the second slide.
+deposit = {"saved": 450, "goal": 3000, "last_amount": 50, "last_date": "2026-12-02"}
+assert np.read_fund(deposit)[2] == (50, "DEC 2")
+for broken in ({"last_amount": 0}, {"last_amount": -5}, {"last_amount": "x"}, {"last_amount": 1e6},
+               {"last_date": "12/02/2026"}, {"last_date": None}, {"last_date": "2026-13-01"}):
+    assert np.read_fund({**deposit, **broken}) == (450, 3000, None), broken
 assert "secret" not in np.describe({"fund_url": "https://secret"})
-funds = [(0, 3000), (1, 3000), (450, 3000), (3000, 3000), (99999, 99999)]
+funds = [(0, 3000), (1, 3000), (450, 3000), (3000, 3000), (99999, 99999),
+         (450, 3000, (50, "DEC 2"), 0.0), (450, 3000, (50, "DEC 2"), 0.5), (450, 3000, (99999, "SEP 30"), 1.0)]
+# The slide starts on the amounts and ends on the deposit, with the dog unmoved.
+for at in (nine, ten):
+    start = np.clock_picture(thumbs, at, None, None, (450, 3000, (50, "DEC 2"), 0.0))
+    assert start.tobytes() == np.clock_picture(thumbs, at, None, None, (450, 3000)).tobytes()
+    end = np.clock_picture(thumbs, at, None, None, (450, 3000, (50, "DEC 2"), 1.0))
+    assert end.tobytes() != start.tobytes()
 for fund in funds:
     plain, with_it = np.clock_picture(thumbs, nine), np.clock_picture(thumbs, nine, None, None, fund)
     differ = ImageChops.difference(plain, with_it).getbbox()
     assert differ and differ[2] <= S // 2 and differ[3] <= S // 2, (fund, differ)
     with_it = np.clock_picture(thumbs, ten, None, None, fund)
     lit = [any(max(with_it.getpixel((x, y))) > 100 for x in range(S)) for y in range(S)]
-    assert lit[26] and lit[30] and not any(lit[23:26]) and not any(lit[31:33]), (fund, lit[22:42])
+    resting = fund[3:] in ((), (0.0,), (1.0,))     # Mid-slide the text sits between rows.
+    assert not resting or (lit[26] and lit[30] and not any(lit[23:26]) and not any(lit[31:33])), (fund, lit[22:42])
+    assert not any(lit[23:25]) and not lit[32], (fund, lit[22:42])   # Kept to its band.
 # The dachshund gets longer with every bit saved, in all three places, and stays whole.
 assert all(len({len(row) for row in rows}) == 1 and len(rows) == 5
            for rows in (np.LONG_TAIL, np.LONG_BODY, np.LONG_HEAD))
@@ -295,6 +310,7 @@ if sys.argv[1:] == ["preview"]:
     shots = [np.clock_picture(thumbs, now, (72, "partly")), np.clock_picture(thumbs, one, (-5, "snow")),
              np.clock_picture(thumbs, ten, (72, "rain")), np.clock_picture(thumbs, ten, (104, "sun")),
              np.clock_picture(thumbs, now, None, None, (450, 3000)), np.clock_picture(thumbs, ten, None, None, (450, 3000)),
+             *[np.clock_picture(thumbs, at, None, None, (450, 3000, (50, "DEC 2"), pan)) for at in (now, ten) for pan in (0.3, 0.6, 1.0)],
              *[np.clock_picture(thumbs, at, None, None, (saved, 3000)) for saved in (0, 2000, 3000) for at in (now, ten)],
              np.with_bar(np.with_sheet(styled, np.playing_sheet(9, 38, None, None, (450, 3000), S - np.DOG.height - 1)), 40, 0),
              np.with_bar(styled, 50, 0, True), np.with_bar(styled, 50, None, True),

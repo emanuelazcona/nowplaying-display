@@ -193,6 +193,9 @@ straight where there is less room. It is off until you set it up:
    - A secret [GitHub gist](https://gist.github.com/) holding a file `fund.json`: use the
      file's **Raw** address with the part after `/raw/` cut down to just the file name, so
      it always serves the latest version. Edit the gist to change the numbers.
+   To also show your latest deposit, add `"last_amount": 50` and `"last_date": "2026-12-02"`.
+   The card then takes two turns: first the amount saved and the percentage, then the text
+   slides up to the deposit, like `+$50` and `DEC 2`. Leave them out for the first turn only.
 2. Check it in a browser: the address should show only that JSON.
 3. On the Pi, `nano ~/nowplaying/settings.json` and set `"fund_url": "https://..."`, in quotes.
 
