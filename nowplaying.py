@@ -986,8 +986,8 @@ def read_fund(data):
             max(1, min(FUND_MAX, round(float(data["goal"])))))
 
 
-# The fund's dachshund: tail end, one column of body, head end. It comes from
-# fund_dog.json, the same file the website draws it from, so both match.
+# The fund's dachshund: tail end, one column of body, head end, from
+# fund_dog.json. The website draws its own larger dog to match this one.
 with open(os.path.join(HERE, "fund_dog.json")) as f:
     FUND_DOG = json.load(f)
 LONG_TAIL, LONG_BODY, LONG_HEAD = FUND_DOG["tail"], FUND_DOG["body"], FUND_DOG["head"]
