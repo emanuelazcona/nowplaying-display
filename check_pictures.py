@@ -190,6 +190,9 @@ assert np.season_games({"events": []}, "NYK", when) == (None, None, None)
 assert np.season_games({"events": season["events"][:1]}, "NYK", when)[1].away is True
 today = np.season_games({"events": [fixture("2026-12-03T00:30Z", "pre")]}, "NYK", 1796257800 - 3600)[1]
 assert today.day == "TODAY"
+# A game under way has no score in the schedule: it must not hide the last game.
+going = np.season_games({"events": season["events"] + [fixture("2026-11-30T00:30Z", "in")]}, "NYK", when)
+assert going[0][:3] == ("post", 120, 110) and going[1].state == "in" and going[2] < when
 
 games = [G("in", 101, 99, "BOS", "Q3 5:42", "NYK"), G("in", 88, 120, "UTA", "OT2 45.3", "NYK"),
          G("post", 131, 128, "SAS", "F/OT", "MIN"), G("post", 99, 101, "WAS", "FINAL", "BKN"),

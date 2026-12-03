@@ -880,7 +880,7 @@ def read_game(event, team, now=None):
         return Game("pre", None, None, rival, clock, team, day, away), tip
 
     def points(side):       # One feed gives "101", the other {"value": 101.0}.
-        score = side["score"]
+        score = side.get("score", 0)    # The schedule lists a game under way without one.
         return int(float(score["value"] if isinstance(score, dict) else score))
 
     if state == "in":
