@@ -4,7 +4,9 @@ A Raspberry Pi drives a 64x64 RGB LED panel that shows the cover art of whatever
 on a Spotify account. Two looks: the square cover, still, or a round disc that spins while
 music plays and coasts to a stop on pause. A progress line, led by a small trotting
 dachshund, fills as the track plays. When nothing is playing, the panel shows a clock over
-the recently played covers, with the weather outside.
+the recently played covers. Beside the clock, cards take turns: the weather outside, an NBA
+team's live or last score, and, if you set one up, a savings goal drawn as a dachshund that
+stretches as the savings grow.
 
 The code runs on the Pi. It is edited on another computer and copied over with `deploy.sh`.
 
@@ -103,8 +105,17 @@ sed "s/YOUR_USER/$USER/g" ~/nowplaying/nowplaying.service | sudo tee /etc/system
 sudo systemctl daemon-reload
 sudo systemctl enable --now nowplaying
 ```
-Play something on Spotify and the cover should appear. From now on, change the code on
-your computer and run `./deploy.sh`.
+Play something on Spotify and the cover should appear. On its first start the program
+writes `settings.json` next to itself with every setting at its default (see Settings).
+From now on, change the code on your computer and run `./deploy.sh`.
+
+### Turning it off
+Never just pull the plug: that can damage the card. Shut down first, and unplug only once
+the Pi's green light has stopped blinking:
+```bash
+ssh your-user@your-pi.local
+sudo shutdown now
+```
 
 ### A warning from experience
 On a single-core Pi Zero, do not set `refresh_limit_hz` to 0 together with
@@ -151,8 +162,8 @@ open-meteo.com for the weather there every 10 minutes while idle. The place is t
 town or one nearby, not the exact house.
 
 ## Scores
-The clock also follows one NBA team, taking turns with the weather every 8 seconds in the
-same spot:
+The clock also follows one NBA team, taking turns with the weather (and the savings fund, if
+set) every 8 seconds in the same spot:
 
 - While a game is on: the weather, then the live score with the quarter and clock (updated
   every 10 seconds).
@@ -171,10 +182,24 @@ is `"NYK"`. The card uses that team's colors. The choices are:
 ## Savings fund
 The clock can also show how much you have saved toward a goal, as a third card after the
 weather and the score: a dachshund that stretches toward the goal, curled into a ring or
-straight where there is less room. Set `fund_url`
-to an https address that answers with `{"saved": 450, "goal": 3000}`. The Pi asks for it
-once a minute. Treat the address as a secret: it stays in `settings.json` on the Pi, and
-the program never writes it to the log.
+straight where there is less room. It is off until you set it up:
+
+1. Put the amounts somewhere on the web that answers with plain JSON in whole dollars, like
+   `{"saved": 450, "goal": 3000}`. Any https address works. Two easy choices:
+   - A [Firebase Realtime Database](https://firebase.google.com/docs/database) (free tier):
+     store `saved` and `goal` under a path such as `fund`, allow reading it in the
+     database rules, and use `https://your-project-default-rtdb.firebaseio.com/fund.json`.
+     Change the numbers in the Firebase console, or from your own website.
+   - A secret [GitHub gist](https://gist.github.com/) holding a file `fund.json`: use the
+     file's **Raw** address with the part after `/raw/` cut down to just the file name, so
+     it always serves the latest version. Edit the gist to change the numbers.
+2. Check it in a browser: the address should show only that JSON.
+3. On the Pi, `nano ~/nowplaying/settings.json` and set `"fund_url": "https://..."`, in quotes.
+
+The Pi asks for the amounts once a minute, so a change shows up within a minute or two
+(a gist can take a few minutes more). Anyone with the address can read the amounts, so
+treat it as private: it stays in `settings.json` on the Pi, and the program never writes it
+to the log. Amounts go up to 99999.
 
 ## Settings
 All settings are in `settings.json` on the Pi. Edit it while the program runs
