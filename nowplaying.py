@@ -1346,7 +1346,7 @@ class Scores:
             # From 20 minutes before the tip-off until the game is over, follow
             # the live scoreboard.
             near = self.tip is not None and time.time() > self.tip - 1200
-            wait = 20 if self.live else 30
+            wait = 10 if self.live else 30   # ESPN refreshes its scoreboard every 10 s.
             if (near or self.live) and (self.board_at is None or now - self.board_at > wait):
                 self.board_at = now
                 game, _ = todays_game(self.fetch(SCORES_URL), team)
@@ -1448,7 +1448,7 @@ class Poller(threading.Thread):
                     self.fund.refresh(values["fund_url"])
             except Exception as err:    # Keep going whatever happens.
                 log(f"Unexpected problem with the weather, scores or fund: {type(err).__name__}")
-            time.sleep(5)
+            time.sleep(2)
 
     def run(self):
         threading.Thread(target=self.lookups, daemon=True).start()

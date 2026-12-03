@@ -155,7 +155,7 @@ The clock also follows one NBA team, taking turns with the weather every 8 secon
 same spot:
 
 - While a game is on: the weather, then the live score with the quarter and clock (updated
-  every 20 seconds).
+  every 10 seconds).
 - Otherwise: the weather, then the last game's score with the date it was played.
 
 The data is ESPN's public feeds, which need no account but are unofficial and could change.
