@@ -16,7 +16,8 @@ Two looks, switched with "spinning_disc" in settings.json:
 
 Extras, each with its own switch in settings.json: a progress line that fills
 as the track plays, and when idle a clock over the recently shown covers, with
-the weather outside, today's basketball score and a savings fund taking turns.
+the weather outside, the date, a basketball team's score and next game, and a
+savings fund taking turns.
 """
 
 import calendar
@@ -63,6 +64,7 @@ DEFAULT_SETTINGS = {
     "idle_clock": 1,
     "idle_dog": 1,
     "idle_weather": 1,
+    "idle_date": 1,
     "idle_scores": 1,
     "team": "NYK",
     "fund_url": "",
@@ -95,6 +97,7 @@ LIMITS = {
     "idle_clock": (0, 1),
     "idle_dog": (0, 1),
     "idle_weather": (0, 1),
+    "idle_date": (0, 1),
     "idle_scores": (0, 1),
     "poll_seconds": (1, 60),
     "idle_blank_seconds": (10, 86400),
@@ -123,7 +126,8 @@ GUIDE = {
     "idle_clock": "0 = dark panel when idle, 1 = clock over the recently shown covers.",
     "idle_dog": "0 = off, 1 = the dachshund digs out of an edge of the idle clock, trots along it and digs back in.",
     "idle_weather": "0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock.",
-    "idle_scores": "0 = off, 1 = your team's live game, or else its last game, on the clock, taking turns with the weather.",
+    "idle_date": "0 = off, 1 = today's date on the idle clock, after the weather.",
+    "idle_scores": "0 = off, 1 = your team's live game, or else its last game and then its next one (when, and home or away), on the clock, taking turns with the weather.",
     "team": "The NBA team to follow, as three letters in quotes, like \"NYK\", \"BOS\" or \"LAL\". The README lists them all.",
     "fund_url": "Private web address, in quotes, of a savings fund to show on the clock, taking turns with the weather and score. \"\" = off. Never shown in the log.",
     "poll_seconds": "1 to 60. How often to ask Spotify what is playing.",
@@ -192,7 +196,8 @@ NET_TIMEOUT = 60         # Seconds to wait on the weather and scores. A busy Pi 
 RIVAL_COLOR = (175, 185, 205)
 LIVE_COLOR = (255, 60, 50)
 SCORES_STALE = 12 * 3600 # Last and next game older than this are not shown.
-TURN_SECONDS = 8         # How long the weather, the score and the fund each stay up.
+TURN_SECONDS = 8         # How long the weather, the date, each game and the fund stay up.
+DATE_COLOR = (255, 90, 80)       # The weekday, red like the top of a calendar page.
 FUND_SECONDS = 60        # How often to ask for the savings fund.
 FUND_MAX = 99999         # The most dollars the fund card has room for.
 FUND_COLOR = (255, 185, 60)
@@ -842,14 +847,41 @@ def draw_text(draw, text, x, y, fill):
     draw.point(dots, fill=fill)
 
 
-def draw_parts(draw, parts, y, left=0, right=SIZE):
+def draw_parts(draw, parts, y, left=0, right=SIZE, gap=2):
     """Pieces of small text in their own colors, as [(text, color), ...], on
-    one row, with a little space between them, centered between left and right."""
-    wide = sum(text_width(text) + 2 for text, _ in parts) - 2
+    one row, gap pixels apart, centered between left and right."""
+    wide = sum(text_width(text) + gap for text, _ in parts) - gap
     x = max(left, left + (right - left - wide) // 2)
     for text, color in parts:
         draw_text(draw, text, x, y, color)
-        x += text_width(text) + 2
+        x += text_width(text) + gap
+
+
+def draw_date(picture, date, small, line=None, tight=False):
+    """Put the date, (weekday counted from 0 for Monday, month, day), where the
+    weather goes, like a page of a tear-off calendar: the weekday, a big day
+    number, the month. When small it is two lines with the names in full,
+    WEDNESDAY over SEPTEMBER 30, whose first row is line."""
+    weekday, month, day = date
+    draw = ImageDraw.Draw(picture)
+    half = SIZE // 2
+    white = (255, 255, 255)
+    if small:
+        top = half - 6 if line is None else line
+        draw_parts(draw, [(calendar.day_name[weekday], DATE_COLOR)], top)
+        draw_parts(draw, [(f"{calendar.month_name[month]} {day}", white)], top + 7)
+        return
+    first, number, w, h, last = (1, 8, 6, 8, 18) if tight else (2, 10, 7, 12, 25)
+    draw_parts(draw, [(calendar.day_abbr[weekday], DATE_COLOR)], first, 0, half)
+    # A 1 is drawn as a single bar, so 13 sits in the middle like 23 does.
+    widths = [2 if char == "1" else w for char in str(day)]
+    left = (half - sum(widths) - 2 * (len(widths) - 1)) // 2
+    for grow, fill in ((1, (0, 0, 0)), (0, white)):
+        x = left
+        for char, wide in zip(str(day), widths):
+            draw_digit(draw, char, x, number, grow, fill, wide, h, 2)
+            x += wide + 2
+    draw_parts(draw, [(calendar.month_abbr[month], white)], last, 0, half)
 
 
 # One game for the clock. state is "pre", "in" or "post". The scores are None
@@ -875,8 +907,11 @@ def read_game(event, team, now=None):
     tip = calendar.timegm(time.strptime(event["date"], "%Y-%m-%dT%H:%MZ"))
     local, today = time.localtime(tip), time.localtime(now)
     is_today = local[:3] == today[:3]
+    date = time.strftime("%b", local).upper() + f" {local.tm_mday}"
     if state == "pre":
-        day = "TODAY" if is_today else f"{local.tm_mon}/{local.tm_mday}"
+        # Within a week the weekday says it best: FRI. Further off, DEC 25.
+        soon = 0 < tip - time.mktime(today[:3] + (0, 0, 0, 0, 0, -1)) < 7 * 86400
+        day = "TODAY" if is_today else time.strftime("%a", local).upper() if soon else date
         clock = f"{local.tm_hour % 12 or 12}:{local.tm_min:02d} {'AM' if local.tm_hour < 12 else 'PM'}"
         return Game("pre", None, None, rival, clock, team, day, away), tip
 
@@ -891,7 +926,7 @@ def read_game(event, team, now=None):
             quarter = f"Q{period}" if period <= 4 else "OT" + (str(period - 4) if period > 5 else "")
             detail = f"{quarter} {status.get('displayClock', '')}".strip()
         return Game("in", points(ours[0]), points(theirs), rival, detail, team, "TODAY", away), tip
-    day = "TODAY" if is_today else time.strftime("%b", local).upper() + f" {local.tm_mday}"
+    day = "TODAY" if is_today else date
     detail = ("FINAL" if period <= 4 else "F/OT") if is_today else day
     return Game("post", points(ours[0]), points(theirs), rival, detail, team, day, away), tip
 
@@ -979,6 +1014,33 @@ def draw_score(picture, game, small, line=None, tight=False):
         draw.rectangle((x, last + 1, x + 1, last + 3), fill=LIVE_COLOR)
         x += 4
     draw_text(draw, detail, x, last, color)
+
+
+def draw_next(picture, game, small, line=None, tight=False):
+    """Put the next game on the clock, where the last one goes: who plays at
+    whom, visitors first, then HOME or AWAY, and under a thin line the day and
+    the tip-off time. When small it is two short lines whose first row is
+    line. tight leaves HOME or AWAY out: the at sign says it."""
+    game = Game(*game)
+    _, team_color, team_line = TEAMS[game.team]
+    draw = ImageDraw.Draw(picture)
+    half = SIZE // 2
+    white, dim = (255, 255, 255), (150, 150, 150)
+    us, them = (game.team, team_color), (game.rival, RIVAL_COLOR)
+    teams = [us, ("@", dim), them] if game.away else [them, ("@", dim), us]
+    where = ("AWAY", RIVAL_COLOR) if game.away else ("HOME", team_color)
+    if small:
+        top = half - 6 if line is None else line
+        draw_parts(draw, teams + [(" " + where[0], where[1])], top)      # Set a little apart.
+        draw_parts(draw, [(game.day, white), (game.detail, dim)], top + 7, gap=4)
+        return
+    first, rule, day, clock = (1, 8, 11, 18) if tight else (1, 15, 18, 25)
+    draw_parts(draw, teams, first, 0, half, 1)
+    if not tight:
+        draw_parts(draw, [where], first + 7, 0, half)
+    draw.line((1, rule, half - 2, rule), fill=team_line)
+    draw_parts(draw, [(game.day, white)], day, 0, half)
+    draw_parts(draw, [(game.detail.replace(" ", ""), dim)], clock, 0, half)   # 10:30PM just fits.
 
 
 def read_fund(data):
@@ -1083,26 +1145,26 @@ def draw_fund(picture, fund, small, line=None, tight=False):
                    [(10, plus), (17, when)], 9, 23, pan, 0, half)
 
 
-def clock_picture(history, now, weather=None, game=None, fund=None):
-    """The idle clock: the time on the recent covers, with today's game, the
-    weather or the savings fund beside it, whichever is given."""
+def clock_picture(history, now, weather=None, game=None, fund=None, date=None):
+    """The idle clock: the time on the recent covers, with a game, the weather,
+    the savings fund or the date beside it, whichever is given."""
     picture = Image.new("RGB", (SIZE, SIZE))
     if history:
         for i in range(GRID * GRID):      # Fewer covers than tiles: repeat them.
             picture.paste(history[i % len(history)], (i % GRID * TILE, i // GRID * TILE))
         picture = ImageEnhance.Brightness(picture).enhance(CLOCK_DIM)
-    draw_clock(picture, now.tm_hour, now.tm_min, weather, game, fund)
+    draw_clock(picture, now.tm_hour, now.tm_min, weather, game, fund, date=date)
     return picture
 
 
-def draw_clock(picture, hour, minute, weather=None, game=None, fund=None, floor=SIZE):
+def draw_clock(picture, hour, minute, weather=None, game=None, fund=None, floor=SIZE, date=None):
     """The clock face: four big outlined digits, one per quarter of the panel,
-    hours over minutes, like 9 over 38. The game, weather or fund goes in the top
-    left quarter. At 10, 11 and 12 o'clock the hour needs that quarter, so the
+    hours over minutes, like 9 over 38. The game, weather, fund or date goes in
+    the top left quarter. A game not yet played is drawn as the next game. At 10, 11 and 12 o'clock the hour needs that quarter, so the
     digits are shorter and it goes in the band between the two rows instead.
     floor is the first row to leave clear at the bottom: the whole face is
     squeezed to fit above it."""
-    small = bool(weather or game or fund) and (hour % 12 or 12) >= 10
+    small = bool(weather or game or fund or date) and (hour % 12 or 12) >= 10
     half = SIZE // 2
     line = None
     if small:
@@ -1125,20 +1187,22 @@ def draw_clock(picture, hour, minute, weather=None, game=None, fund=None, floor=
                        grow, fill, DIGIT_W, high)
     tight = high < DIGIT_H - 2
     if game:
-        draw_score(picture, game, small, line, tight)
+        (draw_next if game[0] == "pre" else draw_score)(picture, game, small, line, tight)
     elif weather:
         # The weather is one line, so it sits in the middle of the band.
         draw_weather(picture, weather, small, None if line is None else line + 3, tight)
     elif fund:
         draw_fund(picture, fund, small, line, tight)
+    elif date:
+        draw_date(picture, date, small, line, tight)
 
 
 @functools.lru_cache(maxsize=2)
-def playing_sheet(hour, minute, weather, game, fund, floor):
+def playing_sheet(hour, minute, weather, game, fund, floor, date=None):
     """A see-through dark sheet to lay over the cover while music plays, with
     the same clock face as the idle clock on it, kept above the row floor."""
     sheet = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, round(255 * (1 - PLAYING_DIM))))
-    draw_clock(sheet, hour, minute, weather, game, fund, floor)
+    draw_clock(sheet, hour, minute, weather, game, fund, floor, date)
     return sheet
 
 
@@ -1341,13 +1405,21 @@ class Scores:
 
     def now(self):
         """The game to show: the one under way, or else the last one played.
-        None if nothing is known or the news is too old. (The next game is
-        only kept to know when to start following the live scoreboard.)"""
+        None if nothing is known or the news is too old."""
         if self.live and time.monotonic() - self.live_at < 300:
             return self.live
         if self.season_ok is None or time.monotonic() - self.season_ok > SCORES_STALE:
             return None
         return self.last
+
+    def upcoming(self):
+        """The next game, until it tips off. None if there is none, a game is
+        under way or the news is too old."""
+        coming, tip = self.coming, self.tip
+        fresh = self.season_ok is not None and time.monotonic() - self.season_ok <= SCORES_STALE
+        if fresh and not self.live and coming and coming.state == "pre" and time.time() < tip:
+            return coming
+        return None
 
     def fetch(self, url):
         answer = self.net.get(url, timeout=NET_TIMEOUT)
@@ -1626,25 +1698,29 @@ def main():
         canvas = matrix.SwapOnVSync(canvas)
 
     def extras():
-        """What goes beside the clock right now, as (weather, game, fund): at
-        most one is not None. Those that are known take turns in that order.
-        The fund takes two turns when it has a last deposit: its amounts, then
-        the deposit, sliding in over the first PAN_SECONDS of that turn."""
+        """What goes beside the clock right now, as (weather, game, fund, date):
+        at most one is not None. Those that are known take turns: the weather,
+        the date, the last or live game, the next game, the fund. The fund
+        takes two turns when it has a last deposit: its amounts, then the
+        deposit, sliding in over the first PAN_SECONDS of that turn."""
+        today = time.localtime()
+        scores = poller.scores if values["idle_scores"] else None
         fund = poller.fund.found if values["fund_url"] else None
-        cards = [poller.weather.now() if values["idle_weather"] else None,
-                 poller.scores.now() if values["idle_scores"] else None,
-                 fund and fund + (0.0,)]
-        turns = [(i, 0) for i, card in enumerate(cards) if card]
-        if fund and fund[2]:
-            turns.append((2, 1))
+        turns = [(0, poller.weather.now() if values["idle_weather"] else None),
+                 (3, (today.tm_wday, today.tm_mon, today.tm_mday) if values["idle_date"] else None),
+                 (1, scores and scores.now()),
+                 (1, scores and scores.upcoming()),
+                 (2, fund and fund + (0.0,)),
+                 (2, fund and fund[2] and "deposit")]
+        turns = [turn for turn in turns if turn[1]]
         if not turns:
-            return None, None, None
-        turn, second = turns[int(now / TURN_SECONDS) % len(turns)]
-        if second:
+            return None, None, None, None
+        slot, card = turns[int(now / TURN_SECONDS) % len(turns)]
+        if card == "deposit":
             # Eased, in tenths, so only a few new pictures are drawn.
             t = min(1.0, now % TURN_SECONDS / PAN_SECONDS)
-            cards[2] = fund + (round(5 - 5 * math.cos(math.pi * t)) / 10,)
-        return tuple(card if i == turn else None for i, card in enumerate(cards))
+            card = fund + (round(5 - 5 * math.cos(math.pi * t)) / 10,)
+        return tuple(card if i == slot else None for i in range(4))
 
     def forget_pictures():
         nonlocal disc_source, last_drawn, still, idle_base
@@ -1753,7 +1829,8 @@ def main():
             else:
                 floor = SIZE - DOG.height - 1
             local = time.localtime()
-            face = (local.tm_hour, local.tm_min) + extras() + (floor,)
+            beside = extras()
+            face = (local.tm_hour, local.tm_min) + beside[:3] + (floor,) + beside[3:]
 
         if values["spinning_disc"]:
             full = values["spin_rpm"] * 6.0            # Turns per minute to degrees per second.

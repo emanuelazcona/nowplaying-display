@@ -185,7 +185,10 @@ season = {"events": [fixture("2026-12-05T00:30Z", "pre", home="away"), fixture("
                      fixture("2026-11-28T00:30Z", "post", 120, 110), fixture("2026-12-03T00:30Z", "pre")]}
 last, coming, tip = np.season_games(season, "NYK", when)
 assert last[:4] == ("post", 120, 110, "CHI") and last.detail == last.day and last.day[:3] == "NOV"
-assert coming.state == "pre" and coming.away is False and "/" in coming.day and tip == 1796257800
+assert coming.state == "pre" and coming.away is False and tip == 1796257800
+# A game within a week is named by its weekday, one further off by its date.
+assert len(coming.day) == 3 and coming.day.isalpha()
+assert np.season_games(season, "NYK", when - 30 * 86400)[1].day[:4] == "DEC "
 assert np.season_games({"events": []}, "NYK", when) == (None, None, None)
 assert np.season_games({"events": season["events"][:1]}, "NYK", when)[1].away is True
 today = np.season_games({"events": [fixture("2026-12-03T00:30Z", "pre")]}, "NYK", 1796257800 - 3600)[1]
@@ -196,6 +199,9 @@ assert going[0][:3] == ("post", 120, 110) and going[1].state == "in" and going[2
 
 games = [G("in", 101, 99, "BOS", "Q3 5:42", "NYK"), G("in", 88, 120, "UTA", "OT2 45.3", "NYK"),
          G("post", 131, 128, "SAS", "F/OT", "MIN"), G("post", 99, 101, "WAS", "FINAL", "BKN"),
+         # Games still to come: the next game's card, in the same place.
+         G("pre", None, None, "BOS", "7:30 PM", "NYK", "FRI", True),
+         G("pre", None, None, "WAS", "10:30 PM", "NYK", "TODAY"), G("pre", None, None, "LAL", "12:00 PM", "NYK", "DEC 25"),
          G("post", 108, 132, "ATL", "NOV 29", "NYK", "NOV 29")]
 # Every team has ESPN's name for it and two colors, and no two share a name.
 assert len(np.TEAMS) == 30 == len(np.TEAM_CODES) and all(len(code) == 3 for code in np.TEAMS)
@@ -219,8 +225,32 @@ names = lambda game: " ".join(text for text, _ in np.matchup(game))
 assert names(games[-1]) == "ATL 132 @ NYK 108" and np.text_width("NYK@CHI") == 29
 assert names(G("post", 90, 80, "CHI", "FINAL", "NYK", "TODAY", True)) == "NYK 90 @ CHI 80"
 assert all(len(row) == 5 for row in np.AT_SIGN) and len(np.AT_SIGN) == 5
+# The next game is offered until it tips off, and not while one is under way.
+scores = np.Scores()
+scores.season_ok, scores.coming, scores.tip = time.monotonic(), games[5], time.time() + 3600
+assert scores.upcoming() == games[5]
+scores.live = games[0]
+assert scores.upcoming() is None
+scores.live, scores.tip = None, time.time() - 1
+assert scores.upcoming() is None
+scores.coming, scores.tip = games[0], time.time() + 3600
+assert scores.upcoming() is None and np.Scores().upcoming() is None
 # A game takes the spot when both are given.
 assert np.clock_picture(thumbs, nine, (72, "sun"), games[0]).tobytes() == np.clock_picture(thumbs, nine, None, games[0]).tobytes()
+
+# The date: a calendar page in the top left quarter, or two lines in the band.
+dates = [(3, 12, 3), (2, 9, 30), (6, 1, 11), (0, 5, 17)]
+for date in dates:
+    plain, with_it = np.clock_picture(thumbs, nine), np.clock_picture(thumbs, nine, date=date)
+    differ = ImageChops.difference(plain, with_it).getbbox()
+    assert differ and differ[2] <= S // 2 and differ[3] <= S // 2, (date, differ)
+    assert np.DATE_COLOR in with_it.getdata() and np.DATE_COLOR not in plain.getdata()
+    with_it = np.clock_picture(thumbs, ten, date=date)
+    lit = [any(max(with_it.getpixel((x, y))) > 100 for x in range(S)) for y in range(S)]
+    assert lit[26] and lit[30] and lit[33] and lit[37], (date, lit[22:42])
+    assert not any(lit[23:26]) and not any(lit[31:33]) and not any(lit[38:41]), (date, lit[22:42])
+    across = [x for x in range(S) if any(max(with_it.getpixel((x, y))) > 100 for y in range(25, 39))]
+    assert across[0] >= 1 and across[-1] <= S - 2 and abs((across[0] + across[-1]) / 2 - S / 2) <= 2, (date, across)
 
 # The savings fund: the answer is read safely, and the card stays in its place.
 assert np.read_fund({"saved": 450.4, "goal": 3000}) == (450, 3000, None)
@@ -280,8 +310,9 @@ for floor in floors:
         bare = np.with_sheet(black, np.playing_sheet(hour, 38, None, None, None, floor))
         digits = sum(1 for p in bare.getdata() if p == (255, 255, 255))
         for extra in ([((72, "partly"), None, None), ((-12, "thunder"), None, None)]
-                      + [(None, game, None) for game in games] + [(None, None, fund) for fund in funds]):
-            over = np.with_sheet(black, np.playing_sheet(hour, 38, *extra, floor))
+                      + [(None, game, None) for game in games] + [(None, None, fund) for fund in funds]
+                      + [(None, None, None, date) for date in dates]):
+            over = np.with_sheet(black, np.playing_sheet(hour, 38, *extra[:3], floor, *extra[3:]))
             lit = [any(max(over.getpixel((x, y))) > 100 for x in range(S)) for y in range(S)]
             assert not any(lit[floor:]), (floor, hour, extra)
             if (hour % 12 or 12) < 10:
@@ -307,7 +338,9 @@ if sys.argv[1:] == ["preview"]:
     one = time.struct_time((2026, 1, 1, 13, 5, 0, 0, 1, 0))
     dogs = [np.with_ring(base, lit, lit % 2) for lit in (0, 60, 128, 200, 256)]
     ten = time.struct_time((2026, 1, 1, 22, 38, 0, 0, 1, 0))
-    shots = [np.clock_picture(thumbs, now, (72, "partly")), np.clock_picture(thumbs, one, (-5, "snow")),
+    shots = [*[np.clock_picture(thumbs, at, date=date) for date in dates[:3] for at in (now, ten)],
+             *[np.clock_picture(thumbs, at, None, game) for game in games[5:8] for at in (now, ten)],
+             np.clock_picture(thumbs, now, (72, "partly")), np.clock_picture(thumbs, one, (-5, "snow")),
              np.clock_picture(thumbs, ten, (72, "rain")), np.clock_picture(thumbs, ten, (104, "sun")),
              np.clock_picture(thumbs, now, None, None, (450, 3000)), np.clock_picture(thumbs, ten, None, None, (450, 3000)),
              *[np.clock_picture(thumbs, at, None, None, (450, 3000, (50, "DEC 2"), pan)) for at in (now, ten) for pan in (0.3, 0.6, 1.0)],

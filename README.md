@@ -4,9 +4,9 @@ A Raspberry Pi drives a 64x64 RGB LED panel that shows the cover art of whatever
 on a Spotify account. Two looks: the square cover, still, or a round disc that spins while
 music plays and coasts to a stop on pause. A progress line, led by a small trotting
 dachshund, fills as the track plays. When nothing is playing, the panel shows a clock over
-the recently played covers. Beside the clock, cards take turns: the weather outside, an NBA
-team's live or last score, and, if you set one up, a savings goal drawn as a dachshund that
-stretches as the savings grow.
+the recently played covers. Beside the clock, cards take turns: the weather outside, the
+date, an NBA team's live or last score, its next game, and, if you set one up, a savings
+goal drawn as a dachshund that stretches as the savings grow.
 
 The code runs on the Pi. It is edited on another computer and copied over with `deploy.sh`.
 
@@ -162,12 +162,17 @@ open-meteo.com for the weather there every 10 minutes while idle. The place is t
 town or one nearby, not the exact house.
 
 ## Scores
-The clock also follows one NBA team, taking turns with the weather (and the savings fund, if
-set) every 8 seconds in the same spot:
+The clock also follows one NBA team, taking turns with the weather and the date (and the
+savings fund, if set) every 8 seconds in the same spot:
 
-- While a game is on: the weather, then the live score with the quarter and clock (updated
-  every 10 seconds).
-- Otherwise: the weather, then the last game's score with the date it was played.
+- While a game is on: the weather, the date, then the live score with the quarter and clock
+  (updated every 10 seconds).
+- Otherwise: the weather, the date, the last game's score with the date it was played, then
+  the next game: who plays at whom, `HOME` or `AWAY`, the day (`TODAY`, a weekday within a
+  week, or a date) and the tip-off time.
+
+The date card is a small calendar page: the weekday, a big day number, the month. Turn it
+off with `idle_date`.
 
 The data is ESPN's public feeds, which need no account but are unofficial and could change.
 The season schedule is read every three hours, and the live scoreboard only from 20 minutes
@@ -229,7 +234,8 @@ marked RESTARTS make the program restart itself, and the panel goes dark for a f
 | `idle_clock` | 1 | 0 = dark panel when idle, 1 = clock over the recently shown covers. |
 | `idle_dog` | 1 | 0 = off, 1 = the dachshund digs out of an edge of the idle clock, trots along it and digs back in. |
 | `idle_weather` | 1 | 0 = off, 1 = the weather outside and the temperature in Fahrenheit on the idle clock. |
-| `idle_scores` | 1 | 0 = off, 1 = your team's live game, or else its last game, on the clock, taking turns with the weather. |
+| `idle_date` | 1 | 0 = off, 1 = today's date on the idle clock, after the weather. |
+| `idle_scores` | 1 | 0 = off, 1 = your team's live game, or else its last game and then its next one (when, and home or away), on the clock, taking turns with the weather. |
 | `team` | "NYK" | The NBA team to follow, as three letters in quotes, like "NYK", "BOS" or "LAL". See Scores above. |
 | `fund_url` | "" | Private web address, in quotes, of a savings fund to show on the clock, taking turns with the weather and score. "" = off. Never shown in the log. |
 | `poll_seconds` | 5 | 1 to 60. How often to ask Spotify what is playing. |
