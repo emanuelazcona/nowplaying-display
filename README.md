@@ -68,7 +68,15 @@ echo "blacklist snd_bcm2835" | sudo tee /etc/modprobe.d/blacklist-rgb-matrix.con
 mkdir ~/nowplaying
 sudo reboot
 ```
-If the driver install fails, follow the
+On a Zero 2 W the `pip` line can use up the Pi's memory and freeze it, dropping your
+connection. If that happens, wait for the Pi to answer again, then add temporary swap and
+build one piece at a time:
+```bash
+sudo fallocate -l 1G /swap-temp && sudo chmod 600 /swap-temp && sudo mkswap /swap-temp && sudo swapon /swap-temp
+MAKEFLAGS=-j1 CMAKE_BUILD_PARALLEL_LEVEL=1 ~/env/bin/pip install git+https://github.com/hzeller/rpi-rgb-led-matrix
+sudo swapoff /swap-temp && sudo rm /swap-temp
+```
+If the driver install still fails, follow the
 [driver's own README](https://github.com/hzeller/rpi-rgb-led-matrix), which is kept up to
 date.
 
@@ -243,7 +251,7 @@ marked RESTARTS make the program restart itself, and the panel goes dark for a f
 | `pwm_bits` | 8 | 1 to 11. Color depth. Higher = smoother shading, slower redraw. RESTARTS. |
 | `refresh_limit_hz` | 65 | 0 = no lock. Fixed redraws per second for steady brightness. RESTARTS. |
 | `pwm_dither_bits` | 0 | 0, 1 or 2. Draws faint shades less often to gain speed. RESTARTS. |
-| `gpio_slowdown` | 0 | 0 to 4. 0 suits a Pi Zero. Raise if the image is scrambled. RESTARTS. |
+| `gpio_slowdown` | 0 | 0 to 4. 0 suits a Pi Zero, 1 a Zero 2. Raise if the image is scrambled. RESTARTS. |
 | `show_refresh_rate` | 0 | 0 = off, 1 = print the live redraw rate (Hz). RESTARTS. |
 
 The meanings come from the `GUIDE` dictionary in `nowplaying.py`, which the program also

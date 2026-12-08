@@ -56,7 +56,7 @@
     "pwm_bits": "1 to 11. Color depth. Higher = smoother shading, slower redraw. RESTARTS.",
     "refresh_limit_hz": "0 = no lock. Fixed redraws per second for steady brightness. RESTARTS.",
     "pwm_dither_bits": "0, 1 or 2. Draws faint shades less often to gain speed. RESTARTS.",
-    "gpio_slowdown": "0 to 4. 0 suits a Pi Zero. Raise if the image is scrambled. RESTARTS.",
+    "gpio_slowdown": "0 to 4. 0 suits a Pi Zero, 1 a Zero 2. Raise if the image is scrambled. RESTARTS.",
     "show_refresh_rate": "0 = off, 1 = print the live redraw rate (Hz). RESTARTS.",
     "RESTARTS": "The program restarts itself to apply these. The panel goes dark for a few seconds."
   }
